@@ -11,6 +11,7 @@ from game import settings
 from game.input import movement_from_keys
 from game.player import Player
 from game.render.renderer import Renderer
+from game.world.guard_layout import build_guards
 from game.world.house_layout import build_house
 
 
@@ -36,6 +37,9 @@ class Game:
 
             # The thief starts on the map's "player_start" marker.
             self.player = Player.from_tilemap(self.tilemap)
+
+            # The security guards, built from the data in guard_layout.py.
+            self.guards = build_guards(self.tilemap)
         except Exception:
             # Don't leave a half-initialized Pygame running if setup fails.
             pygame.quit()
@@ -47,6 +51,11 @@ class Game:
 
         # Used to show the measured FPS in the window title once per second.
         self._fps_timer = 0.0
+
+    @property
+    def player_spotted(self):
+        """True while at least one guard has spotted the player."""
+        return any(guard.is_spotting for guard in self.guards)
 
     # --- Main loop ----------------------------------------------------------
 
@@ -81,11 +90,17 @@ class Game:
     def update(self, delta_time):
         """Advance the game by delta_time seconds.
 
-        Moves the player (stopping at walls and furniture), and shows the
+        Moves the player (stopping at walls and furniture), moves every guard
+        along its patrol, lets every guard look for the player, and shows the
         measured frame rate in the title bar, a quick check that the loop
         is running steadily.
         """
         self.player.update(delta_time, self.tilemap)
+
+        # The player moves first, so each guard looks at the player's new position.
+        for guard in self.guards:
+            guard.update(delta_time, self.tilemap)
+            guard.look_for(self.player, self.tilemap, delta_time)
 
         self._fps_timer += delta_time
         if self._fps_timer >= 1.0:
@@ -96,8 +111,14 @@ class Game:
     def draw(self):
         """Draw one frame."""
         self.renderer.begin_frame()
-        self.renderer.draw_map()
+        # Layers, back to front. The beams go between the floor and the
+        # walls/furniture so they never appear to shine through them.
+        self.renderer.draw_ground()
+        self.renderer.draw_vision_cones(self.guards)
+        self.renderer.draw_foreground()
+        self.renderer.draw_guards(self.guards)
         self.renderer.draw_player(self.player)
+        self.renderer.draw_alerts(self.guards, self.player)
 
         # Everything above was drawn on the hidden back buffer. flip() swaps
         # it onto the screen. This is the one place Pygame and OpenGL meet

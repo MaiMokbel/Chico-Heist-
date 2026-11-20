@@ -16,6 +16,7 @@ that OpenGL can draw as a texture.)
 """
 
 import math
+from contextlib import contextmanager
 
 import OpenGL.GL as gl
 import pygame
@@ -91,6 +92,33 @@ def _circle(center_x, center_y, radius, color, segments=24):
         angle = 2 * math.pi * step / segments
         gl.glVertex2f(center_x + math.cos(angle) * radius,
                       center_y + math.sin(angle) * radius)
+    gl.glEnd()
+
+
+def _ring(center_x, center_y, inner_radius, outer_radius, color, segments=32):
+    """Fill the band between two circles (a circle outline of any thickness)."""
+    _set_color(color)
+    gl.glBegin(gl.GL_TRIANGLE_STRIP)
+    for step in range(segments + 1):
+        angle = 2 * math.pi * step / segments
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        gl.glVertex2f(center_x + cos_a * inner_radius, center_y + sin_a * inner_radius)
+        gl.glVertex2f(center_x + cos_a * outer_radius, center_y + sin_a * outer_radius)
+    gl.glEnd()
+
+
+def _oriented_rect(center_x, center_y, dir_x, dir_y, length, width, color):
+    """Fill a rectangle that points along the unit vector (dir_x, dir_y).
+
+    `length` is measured along that direction and `width` across it.
+    """
+    side_x, side_y = -dir_y, dir_x  # perpendicular to the direction
+    half_length, half_width = length / 2, width / 2
+    _set_color(color)
+    gl.glBegin(gl.GL_QUADS)
+    for along, across in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        gl.glVertex2f(center_x + dir_x * half_length * along + side_x * half_width * across,
+                      center_y + dir_y * half_length * along + side_y * half_width * across)
     gl.glEnd()
 
 
@@ -300,6 +328,87 @@ _FURNITURE_DRAWERS = {
 }
 
 
+# --- Guards, flashlight beams and alert markers -------------------------------------
+# These read a Guard's public fields (position, facing, vision polygon, state)
+# and draw them. Nothing here decides what a guard can see.
+
+def _draw_beam(polygon, vision_range, alert):
+    """Draw a flashlight beam as a fan of triangles from the guard to each ray's end.
+
+    The polygon already stops at walls and solid furniture (see vision.py).
+    The beam is strongest next to the guard and fades toward full range; a
+    ray that ends at a nearby wall is therefore bright there, like light on a
+    close surface. It turns red once the guard has spotted the thief.
+    """
+    if len(polygon) < 3:
+        return
+    origin_x, origin_y = polygon[0]
+    color = settings.COLOR_VISION_ALERT if alert else settings.COLOR_VISION
+    near, far = settings.VISION_ALPHA_NEAR, settings.VISION_ALPHA_FAR
+
+    gl.glBegin(gl.GL_TRIANGLE_FAN)
+    _set_color((*color, near))
+    gl.glVertex2f(origin_x, origin_y)
+    for x, y in polygon[1:]:
+        fraction = min(math.hypot(x - origin_x, y - origin_y) / vision_range, 1.0)
+        _set_color((*color, near + (far - near) * fraction))
+        gl.glVertex2f(x, y)
+    gl.glEnd()
+
+
+def _draw_guard_figure(guard):
+    """A top-down guard: navy uniform, gold studs, a cap with a visor and badge,
+    and a flashlight held out in the right hand, all turned to face guard.facing."""
+    x, y = guard.x, guard.y
+    face_x, face_y = guard.facing
+    side_x, side_y = -face_y, face_x  # the guard's right-hand side
+    radius = guard.width / 2
+    alert = guard.is_spotting
+
+    _circle(x + 2, y + 3, radius + 1, settings.COLOR_SHADOW)                     # shadow
+    _circle(x, y, radius + 1.5, settings.COLOR_GUARD_UNIFORM_DARK)               # outline
+    _circle(x, y, radius, settings.COLOR_GUARD_UNIFORM)                          # shoulders
+
+    for side in (-1, 1):                                                         # gold studs
+        _circle(x + side_x * side * radius * 0.72 - face_x * 2,
+                y + side_y * side * radius * 0.72 - face_y * 2, 2.2, settings.COLOR_GUARD_GOLD)
+
+    # Left hand, and the right hand holding the flashlight out in front.
+    _circle(x - side_x * radius * 0.85 + face_x * 3,
+            y - side_y * radius * 0.85 + face_y * 3, 3.2, settings.COLOR_GUARD_SKIN)
+    hand_x = x + side_x * radius * 0.85 + face_x * 3
+    hand_y = y + side_y * radius * 0.85 + face_y * 3
+    _oriented_rect(hand_x + face_x * 6, hand_y + face_y * 6, face_x, face_y,
+                   12, 4.5, settings.COLOR_FLASHLIGHT)
+    _circle(hand_x + face_x * 12.5, hand_y + face_y * 12.5, 3, settings.COLOR_FLASHLIGHT_LENS)
+    _circle(hand_x, hand_y, 3.2, settings.COLOR_GUARD_SKIN)
+
+    # Head, then the cap on top of it. The cap turns red when the thief is spotted.
+    head_x, head_y = x + face_x, y + face_y
+    cap = settings.COLOR_GUARD_CAP_ALERT if alert else settings.COLOR_GUARD_CAP
+    _circle(head_x, head_y, radius * 0.66, settings.COLOR_GUARD_SKIN)
+    _circle(head_x - face_x * 1.5, head_y - face_y * 1.5, radius * 0.62, cap)
+    _oriented_rect(head_x + face_x * radius * 0.55, head_y + face_y * radius * 0.55,
+                   face_x, face_y, 5, radius * 1.0, shade(cap, -25))             # visor
+    _circle(head_x + face_x * 0.5, head_y + face_y * 0.5, 1.8, settings.COLOR_GUARD_GOLD)  # badge
+
+
+def _draw_alert_bubble(center_x, center_y, scale=1.0):
+    """A red speech bubble with a white "!", pointing down at what is below it."""
+    radius = 9 * scale
+    _set_color(settings.COLOR_ALERT)
+    gl.glBegin(gl.GL_TRIANGLES)                                  # the pointer under the bubble
+    gl.glVertex2f(center_x - 4 * scale, center_y + radius * 0.7)
+    gl.glVertex2f(center_x + 4 * scale, center_y + radius * 0.7)
+    gl.glVertex2f(center_x, center_y + radius + 6 * scale)
+    gl.glEnd()
+    _circle(center_x, center_y, radius + 1.5 * scale, (255, 255, 255))
+    _circle(center_x, center_y, radius, settings.COLOR_ALERT)
+    _rect(center_x - 1.4 * scale, center_y - 5.5 * scale, 2.8 * scale, 6.5 * scale,
+          (255, 255, 255))                                       # the stroke of the "!"
+    _circle(center_x, center_y + 5 * scale, 1.7 * scale, (255, 255, 255))  # and its dot
+
+
 # --- The Renderer --------------------------------------------------------------
 
 class Renderer:
@@ -310,7 +419,8 @@ class Renderer:
         self.height = height
 
         self._tilemap = None
-        self._map_list = None       # OpenGL display list holding the static map
+        self._map_list = None       # OpenGL display list: floors, doors, rugs (the ground)
+        self._foreground_list = None  # display list: walls and solid furniture, drawn after the beams
         self._map_offset = (0, 0)   # where the map's top-left corner sits on screen
         self._font = pygame.font.Font(None, settings.LABEL_FONT_SIZE)
         self._textures = {}         # label text -> (texture id, width, height)
@@ -352,17 +462,49 @@ class Renderer:
         gl.glClearColor(*color_to_float(settings.COLOR_BACKGROUND), 1.0)
         gl.glClear(gl.GL_COLOR_BUFFER_BIT)
 
+    @contextmanager
+    def _map_space(self):
+        """Draw in "map pixels" while inside a `with` block.
+
+        The origin is moved to the map's top-left corner, so tile (x, y) starts
+        at x*32, y*32, and the centering offset is applied automatically.
+        """
+        gl.glPushMatrix()
+        gl.glTranslatef(*self._map_offset, 0)
+        try:
+            yield
+        finally:
+            gl.glPopMatrix()
+
     def draw_map(self):
-        """Draw the loaded map, centered in the window."""
+        """Draw the whole loaded map, centered in the window.
+
+        The map is drawn in two layers so things can be slipped in between
+        (the guards' flashlight beams). Callers that want that call
+        draw_ground(), then the beams, then draw_foreground(); this method
+        simply does the two layers back to back.
+        """
+        self.draw_ground()
+        self.draw_foreground()
+
+    def draw_ground(self):
+        """Draw everything lying flat on the floor: floors, doors, the exit mat, rugs."""
         if self._tilemap is None:
             return
-        gl.glPushMatrix()
-        # Move the origin to the map's top-left corner. Everything below is
-        # then drawn in "map pixels": tile (x, y) starts at x*32, y*32.
-        gl.glTranslatef(*self._map_offset, 0)
-        gl.glCallList(self._map_list)  # replay the pre-recorded static scene
-        self._draw_labels()
-        gl.glPopMatrix()
+        with self._map_space():
+            gl.glCallList(self._map_list)  # replay the pre-recorded ground
+
+    def draw_foreground(self):
+        """Draw what stands up from the floor: walls and solid furniture, then room names.
+
+        Drawn after the flashlight beams, so a beam never appears to shine
+        across a wall or over a piece of furniture.
+        """
+        if self._tilemap is None:
+            return
+        with self._map_space():
+            gl.glCallList(self._foreground_list)
+            self._draw_labels()
 
     def draw_player(self, player):
         """Draw the thief on top of the map. Call this AFTER draw_map().
@@ -393,15 +535,52 @@ class Renderer:
 
         gl.glPopMatrix()
 
+    def draw_vision_cones(self, guards):
+        """Draw every guard's flashlight beam. Call after draw_ground() and before
+        draw_foreground(), so walls and furniture end up on top of the beams."""
+        if self._tilemap is None:
+            return
+        with self._map_space():
+            for guard in guards:
+                _draw_beam(guard.vision_polygon, guard.vision_range, guard.is_spotting)
+
+    def draw_guards(self, guards):
+        """Draw the guards themselves."""
+        if self._tilemap is None:
+            return
+        with self._map_space():
+            for guard in guards:
+                _draw_guard_figure(guard)
+
+    def draw_alerts(self, guards, player):
+        """Draw the "!" warnings. Call last, so nothing covers them.
+
+        A bubble floats above every guard that has spotted the thief, and the
+        thief gets a pulsing red ring and a bubble of their own, so the player
+        knows immediately that they have been seen.
+        """
+        spotting = [guard for guard in guards if guard.is_spotting]
+        if not spotting or self._tilemap is None:
+            return
+        pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 1000.0 * 10)  # 0..1, ~1.6 Hz
+        with self._map_space():
+            for guard in spotting:
+                _draw_alert_bubble(guard.x, guard.y - guard.height / 2 - 16)
+            radius = player.width / 2
+            _ring(player.x, player.y, radius + 3 + 2 * pulse, radius + 6 + 3 * pulse,
+                  (*settings.COLOR_ALERT, 150 + 90 * pulse))
+            _draw_alert_bubble(player.x, player.y - radius - 18, scale=1.0 + 0.15 * pulse)
+
     # --- Loading a map ------------------------------------------------------
 
     def load_map(self, tilemap):
         """Read a TileMap and prepare everything needed to draw it.
 
-        The floors, walls, doors and furniture never change in Phase 2, so we
-        record all their drawing commands ONCE into an OpenGL "display list".
-        Each frame we replay the list with one call instead of re-sending
-        thousands of vertices from Python.
+        The floors, walls, doors and furniture never change, so we record
+        their drawing commands ONCE into OpenGL "display lists" (one for the
+        ground, one for walls and solid furniture). Each frame we replay a
+        list with one call instead of re-sending thousands of vertices from
+        Python.
         """
         self._free_map()
         self._tilemap = tilemap
@@ -416,7 +595,16 @@ class Renderer:
         gl.glNewList(self._map_list, gl.GL_COMPILE)
         self._draw_tiles(tilemap)
         self._draw_markers(tilemap)
-        self._draw_furniture(tilemap)
+        self._draw_furniture(tilemap, solid=False)  # rugs lie flat on the floor
+        gl.glEndList()
+
+        # Walls and solid furniture go in their own list, so they can be drawn
+        # AFTER the guards' beams. Walls are also in the ground list above
+        # (their color is needed there); drawing them again on top is harmless.
+        self._foreground_list = gl.glGenLists(1)
+        gl.glNewList(self._foreground_list, gl.GL_COMPILE)
+        self._draw_walls(tilemap)
+        self._draw_furniture(tilemap, solid=True)
         gl.glEndList()
 
         self._prepare_labels(tilemap)
@@ -426,6 +614,9 @@ class Renderer:
         if self._map_list is not None:
             gl.glDeleteLists(self._map_list, 1)
             self._map_list = None
+        if self._foreground_list is not None:
+            gl.glDeleteLists(self._foreground_list, 1)
+            self._foreground_list = None
         if self._textures:
             gl.glDeleteTextures([texture for texture, _, _ in self._textures.values()])
             self._textures = {}
@@ -495,6 +686,20 @@ class Renderer:
                 _set_color(settings.COLOR_DOOR_FRAME)  # the door posts
                 _quad(*rect)
 
+    def _draw_walls(self, tilemap):
+        """Draw every wall tile with its light rims (and door posts) on top."""
+        tile = tilemap.tile_size
+        gl.glBegin(gl.GL_QUADS)
+        for tile_y in range(tilemap.height):
+            for tile_x in range(tilemap.width):
+                if tilemap.tile_at(tile_x, tile_y) != TILE_WALL:
+                    continue
+                x, y = tile_x * tile, tile_y * tile
+                _set_color(settings.COLOR_WALL)
+                _quad(x, y, tile, tile)
+                self._draw_wall_edges(tilemap, tile_x, tile_y, x, y, tile)
+        gl.glEnd()
+
     def _draw_markers(self, tilemap):
         """Only the exit is visible in Phase 2; other markers are just data."""
         tile = tilemap.tile_size
@@ -508,10 +713,12 @@ class Renderer:
                 _rect(x + column * tile, y, tile, height, stripe)
             _outline(x, y, width, height, shade(settings.COLOR_EXIT, -70), 3)
 
-    def _draw_furniture(self, tilemap):
+    def _draw_furniture(self, tilemap, solid):
+        """Draw the solid furniture (solid=True) or the flat rugs (solid=False)."""
         tile = tilemap.tile_size
-        # Flat things (rugs) first, so furniture lying on them is drawn on top.
-        for item in sorted(tilemap.furniture, key=lambda piece: piece.solid):
+        for item in tilemap.furniture:
+            if item.solid != solid:
+                continue
             color = settings.FURNITURE_COLORS[item.type]
             draw = _FURNITURE_DRAWERS.get(item.type, _draw_box_furniture)
             draw(item.x * tile, item.y * tile, item.width * tile, item.height * tile,

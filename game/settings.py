@@ -91,3 +91,30 @@ COLOR_PLAYER_BODY = (44, 46, 66)        # dark outfit, stands out on pastel floo
 COLOR_PLAYER_HEAD = (28, 28, 38)        # black beanie
 COLOR_PLAYER_FACE = (246, 206, 170)     # the bit of face showing under the beanie
 COLOR_PLAYER_ACCENT = (232, 96, 80)     # red scarf stripe
+
+# --- Guards -----------------------------------------------------------------
+# These are DEFAULTS. Each guard in game/world/guard_layout.py can override them.
+GUARD_SIZE = 22                          # collision box, pixels (a bit bigger than the thief)
+GUARD_SPEED = 80                         # pixels per second (2.5 tiles per second)
+GUARD_TURN_SPEED = 4.0                   # radians per second (about 230 degrees)
+GUARD_WAIT_TIME = 1.0                    # seconds to pause at a waypoint
+GUARD_VISION_RANGE = 7 * TILE_SIZE       # how far the flashlight reaches, pixels
+GUARD_VISION_ANGLE = 70                  # full width of the flashlight cone, DEGREES
+VISION_RAY_COUNT = 48                    # rays used to draw/clip one cone
+ALERT_HOLD_TIME = 1.0                    # seconds a guard stays "spotted" after losing sight
+
+COLOR_GUARD_UNIFORM = (58, 84, 150)      # navy uniform
+COLOR_GUARD_UNIFORM_DARK = (34, 52, 104)
+COLOR_GUARD_CAP = (40, 60, 120)
+COLOR_GUARD_CAP_ALERT = (214, 52, 52)    # the cap turns red when the thief is spotted
+COLOR_GUARD_SKIN = (240, 200, 160)
+COLOR_GUARD_GOLD = (240, 196, 64)        # badge and shoulder studs
+COLOR_FLASHLIGHT = (96, 100, 112)
+COLOR_FLASHLIGHT_LENS = (255, 244, 170)
+
+COLOR_VISION = (255, 236, 140)           # flashlight beam while patrolling
+COLOR_VISION_ALERT = (255, 70, 60)       # beam turns red when it has spotted the thief
+VISION_ALPHA_NEAR = 120                  # beam opacity next to the guard (0-255) ...
+VISION_ALPHA_FAR = 28                    # ... fading to this at full range
+
+COLOR_ALERT = (226, 48, 48)              # the "!" bubble and the ring around the thief
