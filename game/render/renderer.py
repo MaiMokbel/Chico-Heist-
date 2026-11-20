@@ -1,0 +1,587 @@
+"""The rendering layer: the ONLY file in the project that talks to OpenGL.
+
+This uses "legacy" (fixed-function) OpenGL: we describe shapes with
+glBegin / glVertex2f / glEnd and set colors with glColor4f. It is older than
+modern shader-based OpenGL, but it is short and easy to read, which makes it
+a good way to learn. Every OpenGL call is written as `gl.something(...)` so
+you can spot them at a glance.
+
+The Renderer knows nothing about game rules and never decides WHERE things
+are: it reads positions from a TileMap (game/world/tilemap.py) and draws them.
+Creating the window and its OpenGL context is the job of the Game class; the
+Renderer must be created AFTER that window exists.
+
+(pygame.font is used in one place only: to turn room-name text into an image
+that OpenGL can draw as a texture.)
+"""
+
+import math
+
+import OpenGL.GL as gl
+import pygame
+
+from game import settings
+from game.world.tilemap import TILE_DOOR, TILE_FLOOR, TILE_WALL
+
+# Sizes of drawing details, in pixels.
+WALL_EDGE_THICKNESS = 4      # light rim along the floor side of a wall
+FLOOR_SHADOW_THICKNESS = 6   # soft shadow on floors next to a wall
+FURNITURE_INSET = 2          # gap between furniture and its tile edges
+FURNITURE_SHADOW_OFFSET = 3  # how far furniture shadows reach
+LABEL_PADDING = (8, 3)       # (left/right, top/bottom) around room names
+
+
+# --- Small pure helpers (no OpenGL, so they can be unit-tested) -----------------
+
+def color_to_float(color):
+    """Convert an (r, g, b) color from 0-255 values to 0.0-1.0 values.
+
+    OpenGL colors use the range 0.0 to 1.0, but 0-255 is friendlier to read
+    in settings.py.
+    """
+    red, green, blue = color
+    return red / 255.0, green / 255.0, blue / 255.0
+
+
+def shade(color, amount):
+    """Lighten (positive amount) or darken (negative) an RGB color."""
+    return tuple(max(0, min(255, channel + amount)) for channel in color[:3])
+
+
+# --- Tiny drawing tools (all pixel coordinates; they only call OpenGL) ---------
+
+def _set_color(color):
+    """Set the current drawing color from a 3- or 4-value 0-255 tuple."""
+    red, green, blue = color_to_float(color[:3])
+    alpha = color[3] / 255.0 if len(color) == 4 else 1.0
+    gl.glColor4f(red, green, blue, alpha)
+
+
+def _quad(x, y, width, height):
+    """Send the four corners of a rectangle. Must be called between
+    glBegin(GL_QUADS) and glEnd(); lets many rectangles share one glBegin."""
+    gl.glVertex2f(x, y)                   # top-left
+    gl.glVertex2f(x + width, y)           # top-right
+    gl.glVertex2f(x + width, y + height)  # bottom-right
+    gl.glVertex2f(x, y + height)          # bottom-left
+
+
+def _rect(x, y, width, height, color):
+    """Fill one rectangle. (x, y) is its top-left corner."""
+    _set_color(color)
+    gl.glBegin(gl.GL_QUADS)
+    _quad(x, y, width, height)
+    gl.glEnd()
+
+
+def _outline(x, y, width, height, color, thickness=2):
+    """Draw just the border of a rectangle, from four thin filled rectangles."""
+    _rect(x, y, width, thickness, color)
+    _rect(x, y + height - thickness, width, thickness, color)
+    _rect(x, y, thickness, height, color)
+    _rect(x + width - thickness, y, thickness, height, color)
+
+
+def _circle(center_x, center_y, radius, color, segments=24):
+    """Fill a circle (a fan of thin triangles around the center)."""
+    _set_color(color)
+    gl.glBegin(gl.GL_TRIANGLE_FAN)
+    gl.glVertex2f(center_x, center_y)
+    for step in range(segments + 1):
+        angle = 2 * math.pi * step / segments
+        gl.glVertex2f(center_x + math.cos(angle) * radius,
+                      center_y + math.sin(angle) * radius)
+    gl.glEnd()
+
+
+def _box(x, y, width, height, color):
+    """The base of most furniture: soft shadow, filled body, darker outline.
+
+    Returns the (x, y, width, height) of the body so decorations can be
+    drawn inside it.
+    """
+    x += FURNITURE_INSET
+    y += FURNITURE_INSET
+    width -= 2 * FURNITURE_INSET
+    height -= 2 * FURNITURE_INSET
+    offset = FURNITURE_SHADOW_OFFSET
+    _rect(x + offset, y + offset, width, height, settings.COLOR_SHADOW)
+    _rect(x, y, width, height, color)
+    _outline(x, y, width, height, shade(color, -45))
+    return x, y, width, height
+
+
+def _round_piece(x, y, width, height, color, radius_scale):
+    """Shadow + outlined circle centered in a rectangle (chairs, plants, bins)."""
+    center_x, center_y = x + width / 2, y + height / 2
+    radius = min(width, height) * radius_scale
+    _circle(center_x + FURNITURE_SHADOW_OFFSET - 1, center_y + FURNITURE_SHADOW_OFFSET - 1,
+            radius, settings.COLOR_SHADOW)
+    _circle(center_x, center_y, radius + 2, shade(color, -45))
+    _circle(center_x, center_y, radius, color)
+    return center_x, center_y, radius
+
+
+# --- Furniture drawings -------------------------------------------------------
+# Each function draws one furniture TYPE inside the rectangle (x, y, w, h)
+# given in pixels. `tile` is the tile size. Types without their own function
+# are drawn as a plain box.
+
+def _draw_box_furniture(x, y, width, height, color, tile):
+    _box(x, y, width, height, color)
+
+
+def _draw_drawer_lines(bx, by, bw, bh, color, tile):
+    """Seams between drawers/doors, one per tile along the long side."""
+    line_color = shade(color, -40)
+    if bw >= bh:
+        for i in range(1, int(bw // tile) + 1):
+            _rect(bx + i * tile - FURNITURE_INSET - 1, by + 2, 2, bh - 4, line_color)
+    else:
+        for i in range(1, int(bh // tile) + 1):
+            _rect(bx + 2, by + i * tile - FURNITURE_INSET - 1, bw - 4, 2, line_color)
+
+
+def _draw_cabinet(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    _draw_drawer_lines(bx, by, bw, bh, color, tile)
+
+
+def _draw_rug(x, y, width, height, color, tile):
+    # Rugs lie flat on the floor, so no shadow and no thick outline.
+    _rect(x + 2, y + 2, width - 4, height - 4, color)
+    _outline(x + 2, y + 2, width - 4, height - 4, shade(color, -40), 3)
+    _outline(x + 9, y + 9, width - 18, height - 18, shade(color, 28), 2)
+
+
+def _draw_sofa(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    back = tile * 0.6
+    arm = tile * 0.5
+    seat_height = bh - back
+    _rect(bx, by + seat_height, bw, back, shade(color, -35))  # backrest (bottom)
+    _rect(bx, by, arm, seat_height, shade(color, -20))        # left arm
+    _rect(bx + bw - arm, by, arm, seat_height, shade(color, -20))
+    cushions = max(1, int(width // (tile * 2)))
+    cushion_width = (bw - 2 * arm) / cushions
+    for i in range(cushions):
+        _rect(bx + arm + i * cushion_width + 2, by + 3,
+              cushion_width - 4, seat_height - 6, shade(color, 20))
+
+
+def _draw_armchair(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    back = tile * 0.5
+    seat_height = bh - back
+    _rect(bx, by + seat_height, bw, back, shade(color, -35))  # backrest (bottom)
+    _rect(bx + 3, by + 3, bw - 6, seat_height - 6, shade(color, 20))  # seat cushion
+
+
+def _draw_bed(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    head = tile * 0.4
+    _rect(bx, by, bw, head, settings.COLOR_WOOD_DARK)         # headboard
+    pillow_width = (bw - 3 * 6) / 2
+    for i in range(2):
+        pillow_x = bx + 6 + i * (pillow_width + 6)
+        _rect(pillow_x, by + head + 5, pillow_width, tile * 0.8, (255, 255, 255))
+        _outline(pillow_x, by + head + 5, pillow_width, tile * 0.8, (205, 205, 212), 2)
+    blanket_top = by + head + tile * 1.3
+    _rect(bx, blanket_top, bw, by + bh - blanket_top, settings.COLOR_BLANKET)
+    _rect(bx, blanket_top, bw, 8, shade(settings.COLOR_BLANKET, 30))  # folded edge
+
+
+def _draw_plant(x, y, width, height, color, tile):
+    center_x, center_y, radius = _round_piece(x, y, width, height, color, 0.42)
+    _circle(center_x - 3, center_y - 3, radius * 0.5, shade(color, 30))
+    _circle(center_x + 4, center_y + 4, radius * 0.25, settings.COLOR_WOOD_DARK)
+
+
+def _draw_chair(x, y, width, height, color, tile):
+    _round_piece(x, y, width, height, color, 0.34)
+
+
+def _draw_bin(x, y, width, height, color, tile):
+    center_x, center_y, radius = _round_piece(x, y, width, height, color, 0.36)
+    _circle(center_x, center_y, radius * 0.55, shade(color, -30))
+
+
+def _draw_stove(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    radius = min(bw, bh) * 0.17
+    for fx in (0.27, 0.73):
+        for fy in (0.27, 0.73):
+            _circle(bx + bw * fx, by + bh * fy, radius, (48, 50, 58))
+            _circle(bx + bw * fx, by + bh * fy, radius * 0.45, (210, 90, 70))
+
+
+def _draw_sink(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    _rect(bx + 6, by + 6, bw - 12, bh - 12, (164, 206, 232))
+    _outline(bx + 6, by + 6, bw - 12, bh - 12, (120, 160, 190), 2)
+    _circle(bx + bw / 2, by + 11, 3, (150, 156, 166))         # the tap
+
+
+def _draw_fridge(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    _rect(bx + bw - 9, by + 7, 4, bh - 14, (150, 164, 176))   # handle
+    _rect(bx + 4, by + bh * 0.4, bw - 16, 2, shade(color, -40))  # door seam
+
+
+def _draw_tv_stand(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    _rect(bx + 5, by + 4, bw - 10, bh - 8, (126, 156, 186))   # the screen
+    _rect(bx + 9, by + 6, bw * 0.3, 3, (196, 220, 240))       # a bit of shine
+
+
+def _draw_bookshelf(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    books = settings.COLOR_BOOKS
+    for i in range(int((bw - 6) // 7)):
+        _rect(bx + 3 + i * 7, by + 3, 5, bh - 6, books[i % len(books)])
+
+
+def _draw_desk(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    laptop_x, laptop_y = bx + bw * 0.38, by + bh * 0.22
+    _rect(laptop_x, laptop_y, tile * 0.95, tile * 0.65, (62, 66, 76))
+    _rect(laptop_x + 3, laptop_y + 3, tile * 0.95 - 6, tile * 0.65 - 12, (150, 190, 230))
+    _circle(bx + bw * 0.82, by + bh * 0.5, 5, (240, 240, 240))   # a coffee mug
+
+
+def _draw_safe(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    center_x, center_y = bx + bw / 2, by + bh / 2
+    _circle(center_x, center_y, min(bw, bh) * 0.32, (84, 90, 102))
+    _circle(center_x, center_y, min(bw, bh) * 0.2, (196, 202, 210))
+    _rect(center_x - 1, center_y - min(bw, bh) * 0.2, 2, min(bw, bh) * 0.2, (60, 64, 72))
+
+
+def _draw_nightstand(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    _circle(bx + bw / 2, by + bh / 2, min(bw, bh) * 0.28, (250, 226, 140))  # a lamp
+
+
+def _draw_wardrobe(x, y, width, height, color, tile):
+    bx, by, bw, bh = _box(x, y, width, height, color)
+    seam_color = shade(color, -40)
+    if bh >= bw:
+        _rect(bx + bw / 2 - 1, by + 2, 2, bh - 4, seam_color)
+    else:
+        _rect(bx + 2, by + bh / 2 - 1, bw - 4, 2, seam_color)
+
+
+def _draw_coat_rack(x, y, width, height, color, tile):
+    center_x, center_y, radius = _round_piece(x, y, width, height, color, 0.3)
+    _circle(center_x, center_y, radius * 0.45, shade(color, 40))
+
+
+_FURNITURE_DRAWERS = {
+    "rug": _draw_rug,
+    "sofa": _draw_sofa,
+    "armchair": _draw_armchair,
+    "bed": _draw_bed,
+    "plant": _draw_plant,
+    "chair": _draw_chair,
+    "bin": _draw_bin,
+    "stove": _draw_stove,
+    "sink": _draw_sink,
+    "fridge": _draw_fridge,
+    "tv_stand": _draw_tv_stand,
+    "bookshelf": _draw_bookshelf,
+    "desk": _draw_desk,
+    "safe": _draw_safe,
+    "nightstand": _draw_nightstand,
+    "wardrobe": _draw_wardrobe,
+    "coat_rack": _draw_coat_rack,
+    "dresser": _draw_cabinet,
+    "filing_cabinet": _draw_cabinet,
+    "shoe_cabinet": _draw_cabinet,
+}
+
+
+# --- The Renderer --------------------------------------------------------------
+
+class Renderer:
+    """Sets up 2D OpenGL drawing and draws each frame's graphics."""
+
+    def __init__(self, width, height):
+        self.width = width
+        self.height = height
+
+        self._tilemap = None
+        self._map_list = None       # OpenGL display list holding the static map
+        self._map_offset = (0, 0)   # where the map's top-left corner sits on screen
+        self._font = pygame.font.Font(None, settings.LABEL_FONT_SIZE)
+        self._textures = {}         # label text -> (texture id, width, height)
+        self._labels = []           # (text, center_x, center_y) in map pixels
+
+        self._init_opengl()
+
+    def _init_opengl(self):
+        """One-time OpenGL setup. Requires an existing OpenGL context."""
+        # Use the whole window as the drawing area.
+        gl.glViewport(0, 0, self.width, self.height)
+
+        # PROJECTION matrix: how the scene is mapped onto the screen.
+        # glOrtho(left, right, bottom, top, near, far) makes a flat 2D view.
+        # We pass bottom=height and top=0 so that (0, 0) is the TOP-LEFT
+        # corner and y grows downward, just like Pygame and tile grids.
+        # After this, one OpenGL unit equals exactly one screen pixel.
+        gl.glMatrixMode(gl.GL_PROJECTION)
+        gl.glLoadIdentity()
+        gl.glOrtho(0, self.width, self.height, 0, -1, 1)
+
+        # MODELVIEW matrix: how objects are positioned. We leave it as the
+        # identity matrix, meaning "draw exactly where I say".
+        gl.glMatrixMode(gl.GL_MODELVIEW)
+        gl.glLoadIdentity()
+
+        # A flat 2D game has no use for depth testing (3D "what is in front").
+        gl.glDisable(gl.GL_DEPTH_TEST)
+
+        # Blending lets colors with alpha < 255 (shadows, label backgrounds)
+        # mix with whatever is already on screen instead of replacing it.
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+
+    # --- Per-frame calls ----------------------------------------------------
+
+    def begin_frame(self):
+        """Clear the previous frame. Call once at the start of each frame."""
+        gl.glClearColor(*color_to_float(settings.COLOR_BACKGROUND), 1.0)
+        gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+
+    def draw_map(self):
+        """Draw the loaded map, centered in the window."""
+        if self._tilemap is None:
+            return
+        gl.glPushMatrix()
+        # Move the origin to the map's top-left corner. Everything below is
+        # then drawn in "map pixels": tile (x, y) starts at x*32, y*32.
+        gl.glTranslatef(*self._map_offset, 0)
+        gl.glCallList(self._map_list)  # replay the pre-recorded static scene
+        self._draw_labels()
+        gl.glPopMatrix()
+
+    def draw_player(self, player):
+        """Draw the thief on top of the map. Call this AFTER draw_map().
+
+        The player moves every frame, so unlike the map it is not recorded in
+        the display list: it is just a handful of circles redrawn each frame.
+        """
+        if self._tilemap is None:
+            return
+        gl.glPushMatrix()
+        # Same translation as draw_map, so the player's map-pixel position
+        # lines up with the tiles underneath.
+        gl.glTranslatef(*self._map_offset, 0)
+
+        x, y = player.x, player.y
+        face_x, face_y = player.facing  # which way the thief is looking
+        radius = player.width / 2
+
+        _circle(x + 2, y + 3, radius, settings.COLOR_SHADOW)               # shadow
+        _circle(x, y, radius + 1.5, shade(settings.COLOR_PLAYER_BODY, -25))  # outline
+        _circle(x, y, radius, settings.COLOR_PLAYER_BODY)                  # shoulders
+        _circle(x - face_x * 1.5, y - face_y * 1.5, radius * 0.7,
+                settings.COLOR_PLAYER_ACCENT)                              # scarf, behind
+        _circle(x + face_x * 1.5, y + face_y * 1.5, radius * 0.62,
+                settings.COLOR_PLAYER_HEAD)                                # beanie
+        _circle(x + face_x * radius * 0.5, y + face_y * radius * 0.5, radius * 0.3,
+                settings.COLOR_PLAYER_FACE)                                # face, on the facing side
+
+        gl.glPopMatrix()
+
+    # --- Loading a map ------------------------------------------------------
+
+    def load_map(self, tilemap):
+        """Read a TileMap and prepare everything needed to draw it.
+
+        The floors, walls, doors and furniture never change in Phase 2, so we
+        record all their drawing commands ONCE into an OpenGL "display list".
+        Each frame we replay the list with one call instead of re-sending
+        thousands of vertices from Python.
+        """
+        self._free_map()
+        self._tilemap = tilemap
+
+        # Center the map. Whole pixels only, so tiles stay crisp and aligned.
+        self._map_offset = (
+            (self.width - tilemap.pixel_width) // 2,
+            (self.height - tilemap.pixel_height) // 2,
+        )
+
+        self._map_list = gl.glGenLists(1)
+        gl.glNewList(self._map_list, gl.GL_COMPILE)
+        self._draw_tiles(tilemap)
+        self._draw_markers(tilemap)
+        self._draw_furniture(tilemap)
+        gl.glEndList()
+
+        self._prepare_labels(tilemap)
+
+    def _free_map(self):
+        """Release the display list and label textures (if any)."""
+        if self._map_list is not None:
+            gl.glDeleteLists(self._map_list, 1)
+            self._map_list = None
+        if self._textures:
+            gl.glDeleteTextures([texture for texture, _, _ in self._textures.values()])
+            self._textures = {}
+        self._labels = []
+        self._tilemap = None
+
+    # --- Drawing the static map (runs once, inside the display list) --------
+
+    def _draw_tiles(self, tilemap):
+        tile = tilemap.tile_size
+
+        # Pass 1: fill every tile. All ~900 squares share ONE glBegin/glEnd,
+        # which is much cheaper than starting a new batch for each square.
+        gl.glBegin(gl.GL_QUADS)
+        for tile_y in range(tilemap.height):
+            for tile_x in range(tilemap.width):
+                kind = tilemap.tile_at(tile_x, tile_y)
+                if kind == TILE_WALL:
+                    color = settings.COLOR_WALL
+                elif kind == TILE_DOOR:
+                    color = settings.COLOR_DOOR_FLOOR
+                else:
+                    color = settings.ROOM_FLOOR_COLORS[tilemap.room_id_at(tile_x, tile_y)]
+                    if (tile_x + tile_y) % 2 == 0:  # subtle checkered floor
+                        color = shade(color, settings.FLOOR_PATTERN_STEP)
+                _set_color(color)
+                _quad(tile_x * tile, tile_y * tile, tile, tile)
+        gl.glEnd()
+
+        # Pass 2: wall rims and floor shadows, drawn on top of the fills.
+        gl.glBegin(gl.GL_QUADS)
+        for tile_y in range(tilemap.height):
+            for tile_x in range(tilemap.width):
+                kind = tilemap.tile_at(tile_x, tile_y)
+                x, y = tile_x * tile, tile_y * tile
+                if kind == TILE_WALL:
+                    self._draw_wall_edges(tilemap, tile_x, tile_y, x, y, tile)
+                elif kind == TILE_FLOOR:
+                    # Light comes from the top-left, so walls cast a shadow
+                    # onto the floor tiles just below and to the right of them.
+                    if tilemap.tile_at(tile_x, tile_y - 1) == TILE_WALL:
+                        _set_color(settings.COLOR_SHADOW)
+                        _quad(x, y, tile, FLOOR_SHADOW_THICKNESS)
+                    if tilemap.tile_at(tile_x - 1, tile_y) == TILE_WALL:
+                        _set_color(settings.COLOR_SHADOW)
+                        _quad(x, y, FLOOR_SHADOW_THICKNESS - 2, tile)
+        gl.glEnd()
+
+    def _draw_wall_edges(self, tilemap, tile_x, tile_y, x, y, tile):
+        """Rim the sides of a wall tile that face a floor or a door gap.
+
+        Called while a glBegin(GL_QUADS) is already open (see _draw_tiles).
+        """
+        edge = WALL_EDGE_THICKNESS
+        sides = (
+            (0, -1, (x, y, tile, edge)),                # north side
+            (0, 1, (x, y + tile - edge, tile, edge)),   # south side
+            (-1, 0, (x, y, edge, tile)),                # west side
+            (1, 0, (x + tile - edge, y, edge, tile)),   # east side
+        )
+        for step_x, step_y, rect in sides:
+            neighbour = tilemap.tile_at(tile_x + step_x, tile_y + step_y)
+            if neighbour == TILE_FLOOR:
+                _set_color(settings.COLOR_WALL_EDGE)
+                _quad(*rect)
+            elif neighbour == TILE_DOOR:
+                _set_color(settings.COLOR_DOOR_FRAME)  # the door posts
+                _quad(*rect)
+
+    def _draw_markers(self, tilemap):
+        """Only the exit is visible in Phase 2; other markers are just data."""
+        tile = tilemap.tile_size
+        for marker in tilemap.markers:
+            if marker.type != "exit":
+                continue
+            x, y = marker.x * tile, marker.y * tile
+            width, height = marker.width * tile, marker.height * tile
+            for column in range(marker.width):  # striped doormat look
+                stripe = shade(settings.COLOR_EXIT, 0 if column % 2 == 0 else -22)
+                _rect(x + column * tile, y, tile, height, stripe)
+            _outline(x, y, width, height, shade(settings.COLOR_EXIT, -70), 3)
+
+    def _draw_furniture(self, tilemap):
+        tile = tilemap.tile_size
+        # Flat things (rugs) first, so furniture lying on them is drawn on top.
+        for item in sorted(tilemap.furniture, key=lambda piece: piece.solid):
+            color = settings.FURNITURE_COLORS[item.type]
+            draw = _FURNITURE_DRAWERS.get(item.type, _draw_box_furniture)
+            draw(item.x * tile, item.y * tile, item.width * tile, item.height * tile,
+                 color, tile)
+
+    # --- Room names (textures) ----------------------------------------------
+
+    def _prepare_labels(self, tilemap):
+        """Work out each label's position and make its text texture."""
+        tile = tilemap.tile_size
+        for room in tilemap.rooms:
+            label_x, label_y = room.label_tile
+            self._add_label(room.name, (label_x + 0.5) * tile, (label_y + 0.5) * tile)
+        for marker in tilemap.markers:
+            if marker.type == "exit":
+                self._add_label("EXIT",
+                                (marker.x + marker.width / 2) * tile,
+                                (marker.y + marker.height / 2) * tile)
+
+    def _add_label(self, text, center_x, center_y):
+        if text not in self._textures:
+            self._textures[text] = self._make_text_texture(text)
+        self._labels.append((text, center_x, center_y))
+
+    def _make_text_texture(self, text):
+        """Turn a string into an OpenGL texture. Returns (id, width, height)."""
+        # Pygame draws the text into an image; OpenGL then shows that image.
+        surface = self._font.render(text, True, (255, 255, 255))
+        width, height = surface.get_size()
+        pixels = pygame.image.tostring(surface, "RGBA")  # top row first
+
+        texture = gl.glGenTextures(1)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+        # Without these, OpenGL expects mipmaps we did not make and shows white.
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+        gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA, width, height, 0,
+                        gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+        return texture, width, height
+
+    def _draw_labels(self):
+        """Draw every label: a dark pill, then the text on top of it."""
+        pad_x, pad_y = LABEL_PADDING
+        for text, center_x, center_y in self._labels:
+            texture, width, height = self._textures[text]
+            x = round(center_x - width / 2)   # whole pixels keep text sharp
+            y = round(center_y - height / 2)
+
+            _rect(x - pad_x, y - pad_y, width + 2 * pad_x, height + 2 * pad_y,
+                  settings.COLOR_LABEL_BACKGROUND)
+
+            gl.glEnable(gl.GL_TEXTURE_2D)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+            gl.glColor4f(1.0, 1.0, 1.0, 1.0)  # texture shown in its own colors
+            gl.glBegin(gl.GL_QUADS)
+            gl.glTexCoord2f(0, 0); gl.glVertex2f(x, y)
+            gl.glTexCoord2f(1, 0); gl.glVertex2f(x + width, y)
+            gl.glTexCoord2f(1, 1); gl.glVertex2f(x + width, y + height)
+            gl.glTexCoord2f(0, 1); gl.glVertex2f(x, y + height)
+            gl.glEnd()
+            gl.glDisable(gl.GL_TEXTURE_2D)
+
+    # --- Cleanup ------------------------------------------------------------
+
+    def shutdown(self):
+        """Free the OpenGL resources we created. Safe to call twice.
+
+        Must run while the OpenGL context still exists, i.e. before
+        pygame.quit().
+        """
+        self._free_map()
