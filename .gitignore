@@ -14,3 +14,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Secrets: local API keys (Phase 7 Chico / Gemini). Never commit these.
+.env
