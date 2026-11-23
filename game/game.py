@@ -7,7 +7,16 @@ Game coordinates the application. It creates the Pygame window, handles
 import pygame
 
 from game import settings
-from game.input import movement_from_keys
+from game.autowalk import (
+    CLICK_ALREADY_THERE,
+    CLICK_STARTED,
+    AutoWalker,
+    screen_to_map,
+    update_autowalk,
+)
+from game.chat_ui import ChatBox
+from game.chico import Chico, World
+from game.input import any_movement_key, movement_from_keys
 from game.interaction import FeedbackLog, build_hud, update_world
 from game.player import Player
 from game.render.renderer import Renderer
@@ -38,6 +47,14 @@ class Game:
         self.feedback = FeedbackLog()
         self.interaction = None
         self._interact_requested = False
+        self.autowalk = AutoWalker()
+        self._click_pos = None       # screen pixel of this frame's left click, if any
+        self._manual_input = False   # True while any movement key is held
+        # Chico (Phase 7). Gemini runs on Chico's own thread; only this thread changes the game.
+        self.chat = ChatBox()
+        self.chico = Chico.from_environment(self.chat.log)
+        self._chico_world = World(self.tilemap, self.player, self.guards,
+                                  self.mission, self.autowalk)
         self.clock = pygame.time.Clock()
         self.running = True
         self._is_shut_down = False
@@ -60,21 +77,82 @@ class Game:
 
     def handle_events(self):
         self._interact_requested = False
+        self._click_pos = None                                   # a click only counts for one frame
+        swallow_h = False            # the H that opens advice must not be typed into the box
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
+                if self.chat.is_open:
+                    self._handle_chat_key(event)                 # keys belong to the chat now
+                elif event.key == pygame.K_ESCAPE:
                     self.running = False
                 elif event.key == pygame.K_e:
                     self._interact_requested = True
-        self.player.set_direction(*movement_from_keys(pygame.key.get_pressed()))
+                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self.chat.open_chat()
+                elif event.key == pygame.K_h:
+                    self.chat.open_advice()                      # pauses the game
+                    swallow_h = True
+                    self.chico.ask_advice(self._chico_world)
+            elif event.type == pygame.TEXTINPUT:
+                if swallow_h and event.text.lower() == "h":
+                    swallow_h = False                            # the H that opened advice mode
+                elif self.chat.accepts_text:
+                    self.chat.add_text(event.text)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                self._click_pos = event.pos
+        pressed = pygame.key.get_pressed()
+        if self.chat.accepts_text:   # typing: W must not walk and must not cancel a walk
+            self.player.set_direction(0, 0)
+            self._manual_input = False
+        else:
+            self.player.set_direction(*movement_from_keys(pressed))
+            self._manual_input = any_movement_key(pressed)
+
+    def _handle_chat_key(self, event):
+        """A key press while Chico's chat is open. Letters arrive separately as TEXTINPUT."""
+        if event.key == pygame.K_ESCAPE:
+            self.chat.close()                                    # also resumes from advice mode
+        elif event.key == pygame.K_h and self.chat.paused and not self.chat.text:
+            self.chat.close()                                    # H resumes from advice mode
+        elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            text = self.chat.take_text()
+            if text:
+                self.chico.ask(text, self._chico_world)
+            elif not self.chat.paused:
+                self.chat.close()                                # Enter on an empty line closes
+        elif event.key == pygame.K_BACKSPACE:
+            self.chat.backspace()
 
     def update(self, delta_time):
-        self.interaction = update_world(
-            self.tilemap, self.player, self.guards, self.mission, self.feedback,
-            delta_time, interact_requested=self._interact_requested,
-        )
+        if not self.chat.paused:     # advice mode: the thief and the guards stand still
+            # Chico first: his autopilot may start a walk or "press E" this frame.
+            # Never waits on Gemini: it only picks up answers that are already there.
+            chico_presses_e = self.chico.update(
+                self._chico_world, manual_input=self._manual_input,
+                feedback=self.feedback, delta_time=delta_time)
+            click_map_pos = None
+            if self._click_pos is not None:
+                click_map_pos = screen_to_map(self._click_pos, self.renderer.map_offset)
+            outcome = update_autowalk(
+                self.autowalk, self.tilemap, self.player, self.mission, delta_time,
+                manual_input=self._manual_input, click_map_pos=click_map_pos,
+                feedback=self.feedback,
+            )
+            if outcome in (CLICK_STARTED, CLICK_ALREADY_THERE):
+                self.chico.release_walk()        # a click replaced Chico's walk: it's the player's now
+            self.interaction = update_world(
+                self.tilemap, self.player, self.guards, self.mission, self.feedback,
+                delta_time, interact_requested=self._interact_requested or chico_presses_e,
+            )
+        else:
+            # Paused: collect Gemini's answers only; the autopilot stands still too.
+            self.chico.update(self._chico_world, feedback=self.feedback, paused=True)
+        if self.chico.take_started_action():
+            self.chat.continue_in_chat()         # Chico took over: unpause, keep the chat open
+        if self.mission.is_caught and self.autowalk.is_active:
+            self.autowalk.cancel("caught")       # game over: no route left on screen
         self._fps_timer += delta_time
         if self._fps_timer >= 1.0:
             self._fps_timer = 0.0
@@ -87,12 +165,15 @@ class Game:
         self.renderer.draw_vision_cones(self.guards)
         self.renderer.draw_foreground()
         self.renderer.draw_mission_world(self.mission, self.feedback)
+        self.renderer.draw_route(self.autowalk, self.player)
         self.renderer.draw_guards(self.guards)
         self.renderer.draw_player(self.player)
         self.renderer.draw_alerts(self.guards, self.player)
         hud = build_hud(self.mission, self.player, self.guards,
                         self.interaction, self.feedback)
         self.renderer.draw_hud(hud)
+        self.renderer.draw_chat(self.chat, thinking=self.chico.busy, online=self.chico.online,
+                                status=self.chico.status)
         pygame.display.flip()
 
     def shutdown(self):
@@ -100,5 +181,6 @@ class Game:
         if self._is_shut_down:
             return
         self._is_shut_down = True
+        self.chico.shutdown()
         self.renderer.shutdown()
         pygame.quit()

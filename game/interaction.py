@@ -196,16 +196,40 @@ def interact(tilemap, player, mission, feedback):
     return action
 
 
+def boxes_touch(guard, player, reach=settings.CATCH_REACH):
+    """True if the guard's and the thief's collision boxes touch or overlap.
+
+    Both boxes are centered on (x, y), so they touch when the centers are no
+    further apart, on BOTH axes, than half of the two widths (or heights) added.
+    """
+    reach_x = (guard.width + player.width) / 2 + reach
+    reach_y = (guard.height + player.height) / 2 + reach
+    return abs(guard.x - player.x) <= reach_x and abs(guard.y - player.y) <= reach_y
+
+
+def catching_guard(guards, player):
+    """The guard that catches the thief right now, or None.
+
+    It must SEE the thief this frame (sees_target, not the short "spotted"
+    alert that lingers afterwards) AND physically touch them.
+    """
+    for guard in guards:
+        if guard.sees_target and boxes_touch(guard, player):
+            return guard
+    return None
+
+
 def update_world(tilemap, player, guards, mission, feedback, delta_time,
                  interact_requested=False):
     """One step of the game world (everything except drawing and reading the keyboard).
 
     Returns the Interaction available afterwards (for the on-screen prompt).
-    Once the mission is complete the world stops: the player and the guards
-    no longer move and nothing more can be collected.
+    Once the mission is over (complete, or the thief was caught) the world
+    stops: the player and the guards no longer move and nothing more can be
+    collected.
     """
     feedback.update(delta_time)
-    if mission.is_complete:
+    if mission.is_over:
         return None
 
     if interact_requested:
@@ -219,6 +243,11 @@ def update_world(tilemap, player, guards, mission, feedback, delta_time,
     for guard in guards:
         guard.update(delta_time, tilemap)
         guard.look_for(player, tilemap, delta_time)
+
+    if catching_guard(guards, player) is not None:   # seen AND touched: game over
+        mission.mark_caught()
+        feedback.show_message("Caught! A guard grabbed you.", MESSAGE_BAD)
+        return None
 
     return find_interaction(player, mission, tilemap)
 
@@ -241,6 +270,7 @@ class HudState:
     message: str | None
     message_kind: str
     complete: bool
+    caught: bool = False     # a guard caught the thief (game over)
 
 
 def build_hud(mission, player, guards, interaction, feedback):
@@ -258,4 +288,5 @@ def build_hud(mission, player, guards, interaction, feedback):
         message=feedback.message,
         message_kind=feedback.message_kind,
         complete=mission.is_complete,
+        caught=mission.is_caught,
     )

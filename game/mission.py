@@ -19,11 +19,13 @@ from game import settings
 
 MISSION_ACTIVE = "active"
 MISSION_COMPLETE = "complete"
+MISSION_CAUGHT = "caught"        # a guard caught the thief: game over (Phase 7)
 
 # What Mission.try_exit() can answer.
 EXIT_COMPLETE = "complete"
 EXIT_INSUFFICIENT = "insufficient"
 EXIT_ALREADY_COMPLETE = "already_complete"
+EXIT_CAUGHT = "caught"
 
 LOOT_NAMES = {
     "cash": "cash stack",
@@ -76,6 +78,15 @@ class Mission:
     @property
     def is_complete(self):
         return self.state == MISSION_COMPLETE
+
+    @property
+    def is_caught(self):
+        return self.state == MISSION_CAUGHT
+
+    @property
+    def is_over(self):
+        """True once the game has ended either way (escaped or caught)."""
+        return self.state != MISSION_ACTIVE
 
     @property
     def collected_items(self):
@@ -137,9 +148,9 @@ class Mission:
         """Pick up an item. Returns True if it was collected just now.
 
         An item can only be collected once, unknown IDs do nothing, and
-        nothing can be collected after the mission is complete.
+        nothing can be collected after the mission is over (complete or caught).
         """
-        if self.is_complete:
+        if self.is_over:
             return False
         item = next((item for item in self.remaining_loot if item.id == item_id), None)
         if item is None:
@@ -151,10 +162,19 @@ class Mission:
         """The thief tries to leave. Completes the mission if enough loot was taken."""
         if self.is_complete:
             return EXIT_ALREADY_COMPLETE
+        if self.is_caught:
+            return EXIT_CAUGHT
         if not self.requirement_met:
             return EXIT_INSUFFICIENT
         self.state = MISSION_COMPLETE
         return EXIT_COMPLETE
+
+    def mark_caught(self):
+        """A guard caught the thief. Returns True if this ended the game just now."""
+        if self.is_over:
+            return False
+        self.state = MISSION_CAUGHT
+        return True
 
 
 # --- Checking the data -----------------------------------------------------------

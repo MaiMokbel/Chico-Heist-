@@ -25,3 +25,12 @@ def movement_from_keys(pressed):
     dx = int(any(pressed[key] for key in RIGHT_KEYS)) - int(any(pressed[key] for key in LEFT_KEYS))
     dy = int(any(pressed[key] for key in DOWN_KEYS)) - int(any(pressed[key] for key in UP_KEYS))
     return dx, dy
+
+
+def any_movement_key(pressed):
+    """Return True if any movement key (WASD or an arrow key) is held down.
+
+    Unlike movement_from_keys, opposite keys do not cancel out here: holding
+    A and D together still counts as pressing a movement key.
+    """
+    return any(pressed[key] for key in LEFT_KEYS + RIGHT_KEYS + UP_KEYS + DOWN_KEYS)
