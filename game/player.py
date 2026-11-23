@@ -35,6 +35,9 @@ class Player:
         # The way the player last moved. Only used so the drawing can show
         # which way the thief is looking; it stays put when we stop.
         self.facing = (0.0, 1.0)
+        # Hiding state (used by Phase 5 interactions).
+        self.hidden = False
+        self.hiding_spot_id = None
 
     @classmethod
     def from_tilemap(cls, tilemap, marker_id="player_start"):
@@ -46,17 +49,40 @@ class Player:
         return cls(x, y)
 
     def set_direction(self, dx, dy):
-        """Say which way the player wants to go: dx, dy are each -1, 0 or 1.
+             """Say which way the player wants to go: dx, dy are each -1, 0 or 1.
 
-        The direction is normalized to length 1. Without this, going diagonally
-        (1, 1) would cover 1.41 times the distance of going straight (1, 0).
-        """
-        length = math.hypot(dx, dy)
-        if length == 0:
-            self.direction = (0.0, 0.0)
-        else:
-            self.direction = (dx / length, dy / length)
-            self.facing = self.direction
+             The direction is normalized to length 1. Without this, going diagonally
+             (1, 1) would cover 1.41 times the distance of going straight (1, 0).
+              """
+             if self.hidden:
+                self.direction = (0.0, 0.0)
+                return
+
+             length = math.hypot(dx, dy)
+             if length == 0:
+                self.direction = (0.0, 0.0)
+             else:
+                self.direction = (dx / length, dy / length)
+                self.facing = self.direction
+
+
+    def start_hiding(self, spot_id, x, y):
+        """Move into a hiding spot and stop the player's movement."""
+        self.hidden = True
+        self.hiding_spot_id = spot_id
+
+        # Place the player at the center of the hiding spot.
+        self.x = x
+        self.y = y
+
+        self.direction = (0.0, 0.0)
+
+    def stop_hiding(self):
+        """Leave the hiding spot and allow the player to move again."""
+        self.hidden = False
+        self.hiding_spot_id = None
+        self.direction = (0.0, 0.0)
+
 
     def update(self, delta_time, tilemap):
         """Move for delta_time seconds, stopping at walls and solid furniture.
@@ -64,7 +90,7 @@ class Player:
         distance = speed * time, so the player covers the same ground per
         second whether the game runs at 30 or 144 frames per second.
         """
-        if self.direction == (0.0, 0.0):
+        if self.hidden or self.direction == (0.0, 0.0):
             return
 
         distance = self.speed * delta_time

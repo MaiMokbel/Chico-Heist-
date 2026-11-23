@@ -424,6 +424,7 @@ class Renderer:
         self._map_offset = (0, 0)   # where the map's top-left corner sits on screen
         self._font = pygame.font.Font(None, settings.LABEL_FONT_SIZE)
         self._textures = {}         # label text -> (texture id, width, height)
+        self._dynamic_textures = {} # (text, color, size) -> (texture id, width, height)
         self._labels = []           # (text, center_x, center_y) in map pixels
 
         self._init_opengl()
@@ -783,6 +784,159 @@ class Renderer:
             gl.glEnd()
             gl.glDisable(gl.GL_TEXTURE_2D)
 
+    # --- Phase 5: loot, hiding indicators, effects and HUD ------------------
+
+    def draw_mission_world(self, mission, feedback):
+        """Draw collectibles, hiding spots and temporary effects in map space."""
+        if self._tilemap is None:
+            return
+        tile = self._tilemap.tile_size
+        with self._map_space():
+            # Draw remaining loot on top of furniture so it is easy to spot.
+            for item in mission.remaining_loot:
+                x, y = (item.x + 0.5) * tile, (item.y + 0.5) * tile
+                pulse = 1.0 + 0.10 * math.sin(pygame.time.get_ticks() / 220.0)
+                color_by_type = {
+                    "cash": settings.COLOR_CASH,
+                    "gem": settings.COLOR_GEM,
+                    "gold_bar": settings.COLOR_GOLD,
+                    "watch": settings.COLOR_WATCH,
+                }
+                color = color_by_type.get(item.type, settings.COLOR_LOOT_GLOW)
+                _circle(x, y, 11 * pulse, (*settings.COLOR_LOOT_GLOW, 75))
+                if item.type == "cash":
+                    _rect(x - 8, y - 5, 16, 10, color)
+                    _outline(x - 8, y - 5, 16, 10, (48, 92, 58), 2)
+                    _rect(x - 5, y - 2, 10, 4, settings.COLOR_CASH_BAND)
+                elif item.type == "gem":
+                    _set_color(color)
+                    gl.glBegin(gl.GL_TRIANGLES)
+                    gl.glVertex2f(x, y - 10)
+                    gl.glVertex2f(x + 8, y)
+                    gl.glVertex2f(x, y + 10)
+                    gl.glVertex2f(x, y - 10)
+                    gl.glVertex2f(x, y + 10)
+                    gl.glVertex2f(x - 8, y)
+                    gl.glEnd()
+                    _outline(x - 7, y - 7, 14, 14, (55, 100, 125), 1)
+                elif item.type == "gold_bar":
+                    _oriented_rect(x, y, 1, 0, 19, 10, color)
+                    _outline(x - 9, y - 5, 18, 10, (130, 96, 28), 2)
+                else:  # watch
+                    _rect(x - 4, y - 11, 8, 5, (150, 130, 90))
+                    _circle(x, y, 8, color)
+                    _circle(x, y, 5, (75, 82, 98))
+                    _rect(x - 1, y - 4, 2, 5, (255, 255, 255))
+                    _rect(x, y, 4, 2, (255, 255, 255))
+
+            # Hiding spots have a blue dashed-looking ring and a small marker.
+            for spot in mission.hiding_spots:
+                x, y = (spot.x + 0.5) * tile, (spot.y + 0.5) * tile
+                _ring(x, y, 9, 13, (*settings.COLOR_HINT, 210))
+                _circle(x, y, 3, settings.COLOR_HIDDEN)
+
+            # Effects are short-lived and positioned where the action happened.
+            for effect in feedback.effects:
+                fade = max(0.0, 1.0 - effect.progress)
+                if effect.kind in ("collect", "hide", "unhide"):
+                    _ring(effect.x, effect.y, 8, 15 + 8 * effect.progress,
+                          (*settings.COLOR_LOOT_GLOW, int(220 * fade)))
+                elif effect.kind == "denied":
+                    _ring(effect.x, effect.y, 10, 18,
+                          (*settings.COLOR_HUD_BAD, int(220 * fade)))
+
+    def _draw_text(self, text, x, y, color=None, size=22):
+        """Draw cached text in screen coordinates (not map coordinates)."""
+        if not text:
+            return
+        color = color or settings.COLOR_HUD_TEXT
+        key = (str(text), tuple(color), int(size))
+        if key not in self._dynamic_textures:
+            font = pygame.font.Font(None, int(size))
+            surface = font.render(str(text), True, color[:3])
+            width, height = surface.get_size()
+            pixels = pygame.image.tostring(surface, "RGBA")
+            texture = gl.glGenTextures(1)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA, width, height, 0,
+                            gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+            self._dynamic_textures[key] = (texture, width, height)
+        texture, width, height = self._dynamic_textures[key]
+        gl.glEnable(gl.GL_TEXTURE_2D)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+        gl.glColor4f(1, 1, 1, 1)
+        gl.glBegin(gl.GL_QUADS)
+        gl.glTexCoord2f(0, 0); gl.glVertex2f(x, y)
+        gl.glTexCoord2f(1, 0); gl.glVertex2f(x + width, y)
+        gl.glTexCoord2f(1, 1); gl.glVertex2f(x + width, y + height)
+        gl.glTexCoord2f(0, 1); gl.glVertex2f(x, y + height)
+        gl.glEnd()
+        gl.glDisable(gl.GL_TEXTURE_2D)
+        return width, height
+
+    def _draw_hud_panel(self, x, y, width, height):
+        _rect(x, y, width, height, settings.COLOR_HUD_PANEL)
+        _outline(x, y, width, height, (105, 94, 125, 220), 2)
+
+    def draw_hud(self, hud):
+        """Draw the score, objective, progress bar and interaction prompt."""
+        if hud is None:
+            return
+        margin = 16
+        self._draw_hud_panel(margin, margin, 290, 92)
+        self._draw_text(f"LOOT  ${hud.loot_value:,}", margin + 14, margin + 10,
+                        settings.COLOR_HUD_GOLD, 30)
+        self._draw_text(f"Items: {hud.items_collected}/{hud.items_total}",
+                        margin + 14, margin + 43, settings.COLOR_HUD_TEXT, 22)
+        self._draw_text(f"Objective: ${hud.required_value:,}",
+                        margin + 145, margin + 43, settings.COLOR_HUD_TEXT, 22)
+
+        bar_x, bar_y, bar_w, bar_h = margin + 14, margin + 73, 260, 9
+        _rect(bar_x, bar_y, bar_w, bar_h, settings.COLOR_HUD_BAR_BACK)
+        _rect(bar_x, bar_y, bar_w * max(0.0, min(1.0, hud.progress)), bar_h,
+              settings.COLOR_HUD_GOOD if hud.requirement_met else settings.COLOR_HUD_GOLD)
+
+        if hud.hidden:
+            status = "HIDING - STILL VISIBLE!" if hud.hidden_seen else "HIDING - press E to leave"
+            self._draw_hud_panel(self.width - 300, margin, 284, 42)
+            self._draw_text(status, self.width - 286, margin + 10,
+                            settings.COLOR_HUD_BAD if hud.hidden_seen else settings.COLOR_HUD_TEXT, 21)
+
+        if hud.prompt:
+            prompt_width = min(self.width - 40, max(280, len(hud.prompt) * 11 + 32))
+            prompt_x = (self.width - prompt_width) / 2
+            prompt_y = self.height - 76
+            self._draw_hud_panel(prompt_x, prompt_y, prompt_width, 46)
+            self._draw_text(hud.prompt, prompt_x + 16, prompt_y + 12,
+                            settings.COLOR_HUD_TEXT, 24)
+
+        if hud.message:
+            color = settings.COLOR_HUD_TEXT
+            if hud.message_kind == "good":
+                color = settings.COLOR_HUD_GOOD
+            elif hud.message_kind == "bad":
+                color = settings.COLOR_HUD_BAD
+            width = min(self.width - 40, max(300, len(hud.message) * 10 + 36))
+            x = (self.width - width) / 2
+            self._draw_hud_panel(x, 20, width, 42)
+            self._draw_text(hud.message, x + 16, 30, color, 22)
+
+        if hud.complete:
+            _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
+            panel_w, panel_h = 440, 190
+            x, y = (self.width - panel_w) / 2, (self.height - panel_h) / 2
+            self._draw_hud_panel(x, y, panel_w, panel_h)
+            self._draw_text("MISSION COMPLETE!", x + 88, y + 38,
+                            settings.COLOR_HUD_GOOD, 38)
+            self._draw_text(f"You escaped with ${hud.loot_value:,}.", x + 100, y + 100,
+                            settings.COLOR_HUD_TEXT, 26)
+            self._draw_text("Press ESC to close the game", x + 105, y + 145,
+                            settings.COLOR_HUD_TEXT, 20)
+
     # --- Cleanup ------------------------------------------------------------
 
     def shutdown(self):
@@ -792,3 +946,6 @@ class Renderer:
         pygame.quit().
         """
         self._free_map()
+        if self._dynamic_textures:
+            gl.glDeleteTextures([entry[0] for entry in self._dynamic_textures.values()])
+            self._dynamic_textures.clear()

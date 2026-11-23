@@ -118,3 +118,33 @@ VISION_ALPHA_NEAR = 120                  # beam opacity next to the guard (0-255
 VISION_ALPHA_FAR = 28                    # ... fading to this at full range
 
 COLOR_ALERT = (226, 48, 48)              # the "!" bubble and the ring around the thief
+
+
+# --- Loot, hiding, interaction and the HUD -----------------------------------
+INTERACT_RANGE = 48     # how close (center to center, px) the thief must be to collect loot
+HIDE_RANGE = 48         # how close the thief must be to a hiding spot to use it
+EXIT_RANGE = 40         # how close the thief must be to the exit mat to use it
+MESSAGE_TIME = 2.5      # seconds a HUD message stays on screen
+EFFECT_DURATIONS = {    # seconds each visual effect lasts
+    "collect": 1.0,
+    "hide": 0.6,
+    "unhide": 0.6,
+    "denied": 0.7,
+}
+
+COLOR_CASH = (96, 176, 108)
+COLOR_CASH_BAND = (222, 242, 204)
+COLOR_GEM = (110, 206, 240)
+COLOR_GOLD = (240, 198, 64)
+COLOR_WATCH = (214, 218, 228)
+COLOR_LOOT_GLOW = (255, 236, 140)
+
+COLOR_HUD_PANEL = (20, 18, 30, 205)      # dark pills behind HUD text
+COLOR_HUD_TEXT = (255, 255, 255)
+COLOR_HUD_GOLD = (246, 204, 84)
+COLOR_HUD_GOOD = (118, 214, 138)
+COLOR_HUD_BAD = (244, 98, 88)
+COLOR_HUD_BAR_BACK = (52, 46, 66)
+COLOR_HIDDEN = (104, 158, 236)           # the "hidden" ring and status
+COLOR_HINT = (255, 255, 255)             # pulsing ring on a usable hiding spot
+COLOR_OVERLAY_DIM = (8, 6, 16, 170)      # darkens the screen behind the mission-complete panel
