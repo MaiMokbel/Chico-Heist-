@@ -200,3 +200,37 @@ AUTOPILOT_FLEE_RADIUS = 6         # tiles around the thief searched for an unsee
 AUTOPILOT_MAX_EVADES = 6          # evasions in a row with no progress before Chico gives up the objective
 AUTOPILOT_MAX_FAILURES = 6        # failed steps in a row (blocked, stuck, refused) before giving up
 AUTOPILOT_CANDIDATES = 4          # closest candidates per kind that get a real A* route when planning
+
+# --- Voice control for Chico (Phase 8) -------------------------------------------------
+# Say "Chico, <command>". Vosk spots a possible "Chico", Whisper writes down the whole
+# phrase, and game/voice_wake.py decides whether it really was Chico. All of it runs on a
+# background thread. Set VOICE_ENABLED = False (or the environment variable
+# CHICO_VOICE=off) to turn voice off; typed chat and the keyboard always keep working.
+VOICE_ENABLED = True
+VOICE_VOSK_MODEL = "models/vosk-model-small-en-us-0.15"   # relative to the project folder
+VOICE_WHISPER_MODEL = "base.en"
+VOICE_WHISPER_DIR = "models/whisper"
+VOICE_SAMPLE_RATE = 16000          # Hz, mono 16-bit: what both Vosk and Whisper expect
+VOICE_BLOCK_SECONDS = 0.1          # microphone audio arrives in blocks this long
+VOICE_QUEUE_BLOCKS = 50            # at most 5 s of audio may wait; older blocks are dropped
+VOICE_PREROLL_SECONDS = 0.4        # audio kept from just before an utterance starts
+VOICE_MAX_UTTERANCE_SECONDS = 8.0  # an utterance is cut off after this long
+VOICE_COMMAND_TIMEOUT = 5.0        # after a lone "Chico", how long to wait for the command
+# Words Whisper may be steered toward. "Chico" is deliberately NOT here: putting it in the
+# hint made Whisper hear "Chico" in near misses like "Tico" and "cheek, oh" (Stage 0 tests).
+VOICE_WHISPER_HINT = ("heist, explore, escape, advice, stop, resume, kitchen, living room, "
+                      "bedroom, office, hallway, hiding spot, loot.")
+# The "she could ..." safeguard: Whisper often writes "Chico" as "she could"/"she cool", so
+# such a match only counts when the rest of the phrase contains one of these game words.
+VOICE_GAME_WORDS = (
+    "hide", "hiding", "explore", "escape", "exit", "stop", "resume", "continue", "advice",
+    "heist", "loot", "collect", "gold", "cash", "gem", "watch", "money", "dollars", "guard",
+    "guards", "kitchen", "living room", "bedroom", "office", "hallway", "entrance",
+    # How Whisper wrote "advice" and "loot" in the player's recordings (candidate (b)):
+    "advise", "lot",
+)
+# When does a phrase end? A simple loudness check (Vosk's own end-of-utterance signal
+# cut phrases off right after "Chico" in the Stage 1 tests on the player's recordings).
+VOICE_END_SILENCE = 0.8            # seconds of quiet after speech that end a phrase
+VOICE_SPEECH_FACTOR = 3.0          # louder than 3x the room's background noise = speech
+VOICE_MIN_SPEECH_RMS = 150         # ... and never quieter than this (16-bit sample units)

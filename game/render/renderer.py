@@ -968,12 +968,16 @@ class Renderer:
 
     # --- Phase 7: Chico's chat panel ------------------------------------------
 
-    def draw_chat(self, box, thinking=False, online=True, status=None):
+    def draw_chat(self, box, thinking=False, online=True, status=None, voice=None):
         """Draw Chico's chat (a game.chat_ui.ChatBox) in screen coordinates. Call after draw_hud.
 
         `status` is Chico's current objective (e.g. "collect $800 and escape (evading)").
+        `voice` is the voice status line (Phase 8), shown just above the bottom-left hint.
         """
         margin = 16
+        if voice:                                 # e.g. 'Voice: say "Chico, ..."'
+            self._draw_hud_panel(margin, self.height - 88, max(220, len(voice) * 9 + 24), 30)
+            self._draw_text(voice, margin + 12, self.height - 81, settings.COLOR_CHAT_SYSTEM, 18)
         if not box.is_open:                       # a small reminder of the keys, or Chico's job
             if status:
                 label = f"Chico: {status}"

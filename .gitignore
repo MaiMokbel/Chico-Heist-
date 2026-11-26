@@ -20,3 +20,6 @@ Thumbs.db
 
 # Downloaded speech models (Phase 8 voice): large binary files, never committed.
 models/
+
+# The player's own voice recordings (Phase 8 wake-word tests): private, never committed.
+recordings/

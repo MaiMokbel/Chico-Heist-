@@ -14,18 +14,21 @@ from game.autowalk import (
     screen_to_map,
     update_autowalk,
 )
-from game.chat_ui import ChatBox
+from game.chat_ui import SPEAKER_PLAYER, SPEAKER_SYSTEM, ChatBox
 from game.chico import Chico, World
 from game.input import any_movement_key, movement_from_keys
 from game.interaction import FeedbackLog, build_hud, update_world
 from game.player import Player
 from game.render.renderer import Renderer
+from game.voice import ACTION_ADVICE, VoiceController
 from game.world.guard_layout import build_guards
 from game.world.house_layout import build_house
 from game.world.loot_layout import build_mission
 
 
 class Game:
+    voice = None                     # VoiceController (Phase 8); None means no voice at all
+
     def __init__(self):
         pygame.init()
         try:
@@ -55,6 +58,11 @@ class Game:
         self.chico = Chico.from_environment(self.chat.log)
         self._chico_world = World(self.tilemap, self.player, self.guards,
                                   self.mission, self.autowalk)
+        # Voice (Phase 8): listens on its own thread; models load there, never here.
+        self.voice = VoiceController()
+        message = self.voice.start()
+        if message:
+            self.chat.log.add(SPEAKER_SYSTEM, message)
         self.clock = pygame.time.Clock()
         self.running = True
         self._is_shut_down = False
@@ -95,6 +103,8 @@ class Game:
                     self.chat.open_advice()                      # pauses the game
                     swallow_h = True
                     self.chico.ask_advice(self._chico_world)
+                elif event.key == pygame.K_v and self.voice is not None:
+                    self._show(self.voice.toggle_mute())         # mute / unmute the microphone
             elif event.type == pygame.TEXTINPUT:
                 if swallow_h and event.text.lower() == "h":
                     swallow_h = False                            # the H that opened advice mode
@@ -125,7 +135,37 @@ class Game:
         elif event.key == pygame.K_BACKSPACE:
             self.chat.backspace()
 
+    def _show(self, message):
+        """A short note in the chat log and on the HUD."""
+        self.chat.log.add(SPEAKER_SYSTEM, message)
+        self.feedback.show_message(message)
+
+    def _handle_voice(self):
+        """Spoken commands, exactly like typed ones. Never waits on the voice thread."""
+        if self.voice is None:
+            return
+        actions, messages = self.voice.poll()
+        for message in messages:
+            self._show(message)
+        for action in actions:
+            if action.kind == ACTION_ADVICE:                     # "Chico, advice": pause + advice
+                if not self.chat.paused:
+                    self.chat.open_advice()
+                    self.chico.ask_advice(self._chico_world)
+                continue
+            log = self.chat.log.messages
+            before = log[-1] if log else None
+            # The same path as typed chat, with the same manual_input flag:
+            # a held movement key still wins over a spoken move.
+            self.chico.ask(action.text, self._chico_world, manual_input=self._manual_input)
+            reply = log[-1] if log else None
+            if reply is not None and reply is not before and reply.speaker != SPEAKER_PLAYER:
+                self.feedback.show_message(f'"{action.text}" - {reply.text}')
+            else:
+                self.feedback.show_message(f'You said: "{action.text}"')
+
     def update(self, delta_time):
+        self._handle_voice()
         if not self.chat.paused:     # advice mode: the thief and the guards stand still
             # Chico first: his autopilot may start a walk or "press E" this frame.
             # Never waits on Gemini: it only picks up answers that are already there.
@@ -173,7 +213,8 @@ class Game:
                         self.interaction, self.feedback)
         self.renderer.draw_hud(hud)
         self.renderer.draw_chat(self.chat, thinking=self.chico.busy, online=self.chico.online,
-                                status=self.chico.status)
+                                status=self.chico.status,
+                                voice=None if self.voice is None else self.voice.status)
         pygame.display.flip()
 
     def shutdown(self):
@@ -181,6 +222,8 @@ class Game:
         if self._is_shut_down:
             return
         self._is_shut_down = True
+        if self.voice is not None:
+            self.voice.shutdown()                # release the microphone first
         self.chico.shutdown()
         self.renderer.shutdown()
         pygame.quit()
