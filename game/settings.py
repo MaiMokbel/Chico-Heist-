@@ -234,3 +234,11 @@ VOICE_GAME_WORDS = (
 VOICE_END_SILENCE = 0.8            # seconds of quiet after speech that end a phrase
 VOICE_SPEECH_FACTOR = 3.0          # louder than 3x the room's background noise = speech
 VOICE_MIN_SPEECH_RMS = 150         # ... and never quieter than this (16-bit sample units)
+
+# --- Step plans: commands carried out literally (Phase 8) -------------------------------
+# "Chico, go to the living room and collect the loot there" becomes a short list of steps
+# (go_to, collect_loot, hide, leave_hiding, go_to_exit, escape, wait). Chico does exactly
+# those steps and then stops. See chico_actions.parse_plan and chico_autopilot.
+PLAN_MAX_STEPS = 6                 # longer plans are cut off (and the rest reported as skipped)
+PLAN_MAX_WAIT_SECONDS = 30         # the longest single wait() step
+PLAN_MAX_COUNT = 20                # the most items one collect_loot step may ask for

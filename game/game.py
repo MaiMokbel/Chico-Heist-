@@ -14,7 +14,7 @@ from game.autowalk import (
     screen_to_map,
     update_autowalk,
 )
-from game.chat_ui import SPEAKER_PLAYER, SPEAKER_SYSTEM, ChatBox
+from game.chat_ui import SPEAKER_SYSTEM, ChatBox
 from game.chico import Chico, World
 from game.input import any_movement_key, movement_from_keys
 from game.interaction import FeedbackLog, build_hud, update_world
@@ -153,16 +153,13 @@ class Game:
                     self.chat.open_advice()
                     self.chico.ask_advice(self._chico_world)
                 continue
-            log = self.chat.log.messages
-            before = log[-1] if log else None
             # The same path as typed chat, with the same manual_input flag:
-            # a held movement key still wins over a spoken move.
-            self.chico.ask(action.text, self._chico_world, manual_input=self._manual_input)
-            reply = log[-1] if log else None
-            if reply is not None and reply is not before and reply.speaker != SPEAKER_PLAYER:
-                self.feedback.show_message(f'"{action.text}" - {reply.text}')
-            else:
-                self.feedback.show_message(f'You said: "{action.text}"')
+            # a held movement key still wins over a spoken move. Chico's answer, plan,
+            # steps and refusals reach the HUD through chico.update() (also when they
+            # arrive later from Gemini), shown after what was heard.
+            self.chico.heard(action.text)
+            self.chico.ask(action.text, self._chico_world, manual_input=self._manual_input,
+                           source="voice")
 
     def update(self, delta_time):
         self._handle_voice()

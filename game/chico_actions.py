@@ -32,7 +32,19 @@ ACTION_ADVICE = "GIVE_ADVICE"
 ACTION_MOVE = "MOVE_TO"
 ACTION_OBJECTIVE = "SET_OBJECTIVE"     # start an ongoing objective (see chico_autopilot.py)
 ACTION_STOP = "STOP"                   # end the current objective
-ACTIONS = (ACTION_CHAT, ACTION_ADVICE, ACTION_MOVE, ACTION_OBJECTIVE, ACTION_STOP)
+ACTION_PLAN = "PLAN"                   # an ordered list of steps, done literally (Phase 8)
+ACTIONS = (ACTION_CHAT, ACTION_ADVICE, ACTION_MOVE, ACTION_OBJECTIVE, ACTION_STOP, ACTION_PLAN)
+
+# The steps a PLAN may contain. Gemini only picks them; the game checks and runs each one.
+STEP_GO_TO = "go_to"                   # target: any allowed target; just walk there
+STEP_COLLECT = "collect_loot"          # scope: "all", "nearest", "room:<id>" or "loot:<id>"; count
+STEP_HIDE = "hide"                     # target: none/"nearest_hiding_spot", "hiding_spot:<id>", "room:<id>"
+STEP_LEAVE_HIDING = "leave_hiding"
+STEP_GO_TO_EXIT = "go_to_exit"         # walk to the exit, do NOT leave
+STEP_ESCAPE = "escape"                 # walk to the exit and use it (needs enough loot)
+STEP_WAIT = "wait"                     # seconds
+STEP_KINDS = (STEP_GO_TO, STEP_COLLECT, STEP_HIDE, STEP_LEAVE_HIDING, STEP_GO_TO_EXIT,
+              STEP_ESCAPE, STEP_WAIT)
 
 MAX_MIN_VALUE = 1_000_000              # a sanity limit for "collect at least $X"
 
@@ -66,9 +78,21 @@ ALIAS_KINDS = {NEAREST_HIDING_SPOT: "hiding_spot", NEAREST_LOOT: "loot"}
 
 
 @dataclass(frozen=True)
+class PlanStep:
+    """One checked step of a PLAN. Only the fields its kind uses are set."""
+
+    kind: str
+    target: str | None = None    # go_to, hide
+    scope: str | None = None     # collect_loot
+    count: int | None = None     # collect_loot: at most this many items (None = all in scope)
+    seconds: float = 0.0         # wait
+
+
+@dataclass(frozen=True)
 class ChicoReply:
     """One checked reply from Chico. `target` is only set for MOVE_TO;
-    `objective`, `min_value` and `room` only for SET_OBJECTIVE."""
+    `objective`, `min_value` and `room` only for SET_OBJECTIVE; `steps` and
+    `skipped` only for PLAN."""
 
     action: str
     say: str
@@ -76,6 +100,8 @@ class ChicoReply:
     objective: str | None = None
     min_value: int = 0
     room: str | None = None
+    steps: tuple = ()
+    skipped: tuple = ()          # short notes on the parts of the request that were dropped
 
 
 @dataclass(frozen=True)
@@ -144,6 +170,8 @@ def parse_reply(text, allowed_targets, objectives=()):
 
     if action == ACTION_OBJECTIVE:
         return _parse_objective(data, say, allowed_targets, objectives)
+    if action == ACTION_PLAN:
+        return parse_plan(data, say, allowed_targets)
 
     if action != ACTION_MOVE:
         if not say:
@@ -181,6 +209,83 @@ def _parse_objective(data, say, allowed_targets, objectives):
         room = None
     return ChicoReply(ACTION_OBJECTIVE, say, objective=objective,
                       min_value=int(round(min_value)), room=room), None
+
+
+def _check_step(raw, allowed_targets):
+    """One raw step -> (PlanStep, None) or (None, why it was dropped)."""
+    if not isinstance(raw, dict):
+        return None, "a step that wasn't understood"
+    if FORBIDDEN_KEYS & {str(key).lower() for key in raw}:
+        return None, "a step with coordinates"
+    kind = raw.get("do")
+    kind = kind.strip().lower() if isinstance(kind, str) else kind
+    if kind not in STEP_KINDS:
+        return None, f"'{kind}' (not something I can do)"
+
+    if kind == STEP_GO_TO:
+        target = raw.get("target")
+        if not isinstance(target, str) or target.strip() not in allowed_targets:
+            return None, f"going to '{target}' (no such place)"
+        return PlanStep(kind, target=target.strip()), None
+
+    if kind == STEP_COLLECT:
+        scope = raw.get("scope", "all")
+        scope = scope.strip() if isinstance(scope, str) else scope
+        if not isinstance(scope, str) or not (
+                scope in ("all", "nearest")
+                or (scope.startswith(("room:", "loot:")) and scope in allowed_targets)):
+            return None, f"collecting loot in '{scope}' (no such room or item left)"
+        count = raw.get("count")
+        if count is not None:
+            if isinstance(count, bool) or not isinstance(count, (int, float)) \
+                    or not 1 <= count <= settings.PLAN_MAX_COUNT:
+                return None, f"collecting {count} items (not a sensible number)"
+            count = int(count)
+        return PlanStep(kind, scope=scope, count=count), None
+
+    if kind == STEP_HIDE:
+        target = raw.get("target") or NEAREST_HIDING_SPOT
+        target = target.strip() if isinstance(target, str) else target
+        if not isinstance(target, str) or not (
+                target == NEAREST_HIDING_SPOT
+                or (target.startswith(("hiding_spot:", "room:")) and target in allowed_targets)):
+            return None, f"hiding at '{target}' (no such hiding spot or room)"
+        return PlanStep(kind, target=target), None
+
+    if kind == STEP_WAIT:
+        seconds = raw.get("seconds", 3)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) \
+                or not 0 < seconds <= settings.PLAN_MAX_WAIT_SECONDS:
+            return None, f"waiting {seconds} seconds (between 1 and {settings.PLAN_MAX_WAIT_SECONDS})"
+        return PlanStep(kind, seconds=float(seconds)), None
+
+    return PlanStep(kind), None                           # leave_hiding, go_to_exit, escape
+
+
+def parse_plan(data, say, allowed_targets):
+    """Check a PLAN reply. Invalid steps are dropped and noted in `skipped`;
+    the valid ones keep their order. Returns (ChicoReply, None) or (None, reason)."""
+    raw_steps = data.get("steps")
+    if not isinstance(raw_steps, list):
+        return None, "'steps' is not a list"
+    skipped = []
+    model_skipped = data.get("skipped")
+    if isinstance(model_skipped, str) and model_skipped.strip():
+        skipped.append(_clean_text(model_skipped))
+    if len(raw_steps) > settings.PLAN_MAX_STEPS:
+        skipped.append(f"{len(raw_steps) - settings.PLAN_MAX_STEPS} step(s) after the first "
+                       f"{settings.PLAN_MAX_STEPS}")
+        raw_steps = raw_steps[:settings.PLAN_MAX_STEPS]
+    steps = []
+    for raw in raw_steps:
+        step, problem = _check_step(raw, allowed_targets)
+        if step is not None:
+            steps.append(step)
+        else:
+            skipped.append(problem)
+    if not steps and not say and not skipped:
+        return None, "empty plan"
+    return ChicoReply(ACTION_PLAN, say, steps=tuple(steps), skipped=tuple(skipped)), None
 
 
 # --- 2. Carrying out a move ---------------------------------------------------------

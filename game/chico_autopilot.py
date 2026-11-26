@@ -39,9 +39,17 @@ from game.autowalk import CLICK_ALREADY_THERE, CLICK_STARTED
 from game.chico_actions import (
     REFUSAL_MESSAGES,
     REFUSE_COMPLETE,
-    REFUSE_HIDDEN,
     REFUSE_MANUAL,
+    REFUSE_SPOTTED,
     REFUSE_UNKNOWN_TARGET,
+    STEP_COLLECT,
+    STEP_ESCAPE,
+    STEP_GO_TO,
+    STEP_GO_TO_EXIT,
+    STEP_HIDE,
+    STEP_LEAVE_HIDING,
+    STEP_WAIT,
+    PlanStep,
     execute_move,
     resolve_target,
 )
@@ -58,6 +66,8 @@ OBJ_HIDE_AND_WAIT = "hide_and_wait"
 OBJ_GO_TO = "go_to"
 OBJECTIVES = (OBJ_COLLECT_AND_ESCAPE, OBJ_EXPLORE, OBJ_ROOM_THEN_EXPLORE,
               OBJ_ESCAPE, OBJ_HIDE_AND_WAIT, OBJ_GO_TO)
+# A step plan (Phase 8): exactly the given steps, in order, then stop. Not a SET_OBJECTIVE name.
+OBJ_PLAN = "plan"
 
 MODE_IDLE = "idle"
 MODE_WORK = "working"
@@ -98,6 +108,7 @@ class Objective:
     min_value: int = 0           # collect_and_escape
     room: str | None = None      # room_then_explore: a "room:<id>" target name
     target: str | None = None    # go_to: any allowed target name
+    steps: tuple = ()            # plan: checked PlanSteps (chico_actions.parse_plan)
 
 
 @dataclass(frozen=True)
@@ -168,6 +179,11 @@ def _nearest_first(tiles, start, count):
     return sorted(tiles, key=lambda t: math.hypot(t[0] - start[0], t[1] - start[1]))[:count]
 
 
+def _item_tile(mission, loot_name):
+    item = mission.get_item(loot_name.split(":", 1)[1])
+    return item.x, item.y
+
+
 # --- The autopilot -----------------------------------------------------------------------
 
 class Autopilot:
@@ -202,6 +218,11 @@ class Autopilot:
         self._expect = None           # (target name, collected count) after pressing E on loot
         self._retry_wait = 0.0        # pause before planning again after a failure
         self._nudge = None            # (loot step, seconds left) while edging toward loot
+        self._leave_first = False     # the command came while hiding: come out first
+        self._plan_steps = []         # plan: the steps still to do (index below)
+        self._plan_index = 0
+        self._plan_state = {}         # plan: bookkeeping for the current step
+        self._plan_skipped = []       # plan: notes on steps that could not be done
         self._dt = 0.0
 
     # --- Readouts --------------------------------------------------------------------
@@ -225,6 +246,11 @@ class Autopilot:
             return "escape through the exit"
         if objective.kind == OBJ_HIDE_AND_WAIT:
             return "hide until the coast is clear"
+        if objective.kind == OBJ_PLAN:
+            if objective is not self.objective or self._plan_index >= len(self._plan_steps):
+                return "your plan"
+            step = self._plan_steps[self._plan_index]
+            return f"step {self._plan_index + 1}/{len(self._plan_steps)}: {self._step_text(step)}"
         return f"go to {self._label or 'the target'}"
 
     @property
@@ -239,15 +265,27 @@ class Autopilot:
     def start(self, objective, world, manual_input=False):
         """Validate and begin an objective. Returns a StartResult. Never moves the player."""
         mission, player = world.mission, world.player
-        if objective.kind not in OBJECTIVES:
+        if objective.kind not in OBJECTIVES and objective.kind != OBJ_PLAN:
             return StartResult(False, "I don't know that plan.")
         if mission.is_over:
             return StartResult(False, REFUSAL_MESSAGES[REFUSE_COMPLETE])
-        if player.hidden:
-            return StartResult(False, REFUSAL_MESSAGES[REFUSE_HIDDEN])
         if manual_input:
             return StartResult(False, REFUSAL_MESSAGES[REFUSE_MANUAL])
         targets = build_targets(world.tilemap, mission)
+        hidden = player.hidden          # a command while hiding: come out first, then do it
+
+        if objective.kind == OBJ_PLAN:
+            return self._start_plan(objective, world, targets, hidden)
+
+        if objective.kind == OBJ_GO_TO and hidden:
+            if any(guard.is_spotting for guard in world.guards):
+                return StartResult(False, REFUSAL_MESSAGES[REFUSE_SPOTTED])
+            target, goal, _ = resolve_target(objective.target, targets, world.tilemap, player)
+            if target is None:
+                return StartResult(False, REFUSAL_MESSAGES[REFUSE_UNKNOWN_TARGET])
+            self._begin(objective, target.label)
+            self._leave_first = True                  # _work presses E, then _plan walks
+            return StartResult(True, f"Coming out of hiding, then heading to {target.label}.")
 
         if objective.kind == OBJ_GO_TO:
             # Exactly the old MOVE_TO checks and walk (refused while spotted, hidden, ...).
@@ -276,10 +314,25 @@ class Autopilot:
             self._goal_value = min(wanted, mission.total_value)
             if wanted > mission.total_value:
                 extra = f" (there's only ${mission.total_value:,} in the house)"
+        if hidden:
+            self._leave_first = True                      # _work comes out first, then plans
+            return StartResult(True, f"Coming out of hiding first. New plan: {self.describe()}{extra}.")
         self._plan_and_walk(world)
         if not self.active:                               # nothing to do: it ended at once
             return StartResult(False, self.events.pop() if self.events else "Nothing to do.")
         return StartResult(True, f"New plan: {self.describe()}{extra}. Watch me work!")
+
+    def _start_plan(self, objective, world, targets, hidden):
+        steps = list(objective.steps)
+        if not steps:
+            return StartResult(False, "There's nothing in that plan I can do.")
+        if hidden and steps[0].kind not in (STEP_LEAVE_HIDING, STEP_WAIT):
+            steps.insert(0, PlanStep(STEP_LEAVE_HIDING))   # the game adds this, not Gemini
+        self._begin(objective, "")
+        self._plan_steps = steps
+        self._targets = targets
+        summary = ", then ".join(self._step_text(step, present=False) for step in steps)
+        return StartResult(True, f"Plan: {summary}.")
 
     def _begin(self, objective, label):
         if self.active:
@@ -408,9 +461,13 @@ class Autopilot:
             self._fail(world)
 
     def _work(self, world):
+        if self.objective.kind == OBJ_PLAN:
+            return self._work_plan(world)
         player = world.player
+        if not player.hidden:
+            self._leave_first = False
         if player.hidden:                                 # leave cover only when it is safe
-            if self._safe_time >= settings.AUTOPILOT_SAFE_TIME:
+            if self._leave_first or self._safe_time >= settings.AUTOPILOT_SAFE_TIME:
                 if self._press_e():
                     return True
                 self._fail(world)                         # E did not get us out: count it
@@ -541,13 +598,16 @@ class Autopilot:
             return None
         return Step("exit", "exit", exit_target.tiles, goal)
 
-    def _best_loot(self, world, targets, start):
-        """The best remaining loot: high value, short walk, not under a guard's nose."""
+    def _best_loot(self, world, targets, start, only=None):
+        """The best remaining loot: high value, short walk, not under a guard's nose.
+        `only`: if given, just these target names (a plan's collect_loot scope)."""
         mission, tilemap = world.mission, world.tilemap
         room_id = self.objective.room.split(":", 1)[1] if self.objective.room else None
         best, best_score = None, 0.0
         for target in targets.values():
             if target.kind != "loot" or target.name in self._blacklist or not target.tiles:
+                continue
+            if only is not None and target.name not in only:
                 continue
             goal, cost = self._best_tile(world, target.tiles, start, 1)
             if goal is None:
@@ -562,6 +622,252 @@ class Autopilot:
                 best, best_score = Step("loot", target.name, target.tiles, goal), score
         return best
 
+    # --- Step plans: exactly the given steps, in order, then stop ------------------------
+
+    def _label_of(self, name):
+        target = getattr(self, "_targets", {}).get(name)
+        return target.label if target is not None else name
+
+    def _step_text(self, step, present=True):
+        """'Going to the Living Room...' (present) or 'go to the Living Room' (summary)."""
+        if step.kind == STEP_LEAVE_HIDING:
+            text = ("Leaving", "leave") [not present] + " the hiding spot"
+        elif step.kind == STEP_GO_TO:
+            text = ("Going", "go")[not present] + f" to {self._label_of(step.target)}"
+        elif step.kind == STEP_GO_TO_EXIT:
+            text = ("Heading", "head")[not present] + " to the exit"
+        elif step.kind == STEP_ESCAPE:
+            text = ("Escaping", "escape")[not present] + " through the exit"
+        elif step.kind == STEP_WAIT:
+            text = ("Waiting", "wait")[not present] + f" {step.seconds:g} seconds"
+        elif step.kind == STEP_HIDE:
+            where = "" if step.target == "nearest_hiding_spot" else f" ({self._label_of(step.target)})"
+            text = ("Hiding", "hide")[not present] + where
+        else:
+            scope = step.scope
+            amount = "the nearest loot" if scope == "nearest" else (
+                f"{step.count} item(s)" if step.count else "the loot")
+            where = "" if scope in ("all", "nearest") else (
+                f" in {self._label_of(scope)}" if scope.startswith("room:") else "")
+            if scope.startswith("loot:"):
+                amount = self._label_of(scope)
+            text = ("Collecting", "collect")[not present] + f" {amount}{where}"
+        return text + ("..." if present else "")
+
+    def _next_step(self):
+        self._plan_index += 1
+        self._plan_state = {}
+        self._step = None
+        self._nudge = None
+        self._progress()
+
+    def _skip_step(self, reason):
+        self._plan_skipped.append(reason)
+        self.events.append(f"Skipped: {reason}.")
+        self._next_step()
+
+    def _work_plan(self, world):
+        if self._nudge is not None:
+            return self._edge_toward_loot(world)
+        if self._plan_index >= len(self._plan_steps):
+            done = "Done - that's everything you asked."
+            if self._plan_skipped:
+                done += " Skipped: " + "; ".join(self._plan_skipped) + "."
+            self.stop(END_DONE, world, message=done)
+            return False
+        step, state = self._plan_steps[self._plan_index], self._plan_state
+        self._targets = build_targets(world.tilemap, world.mission)
+        if not state.get("announced"):
+            state["announced"] = True
+            state["collected_at_start"] = world.mission.collected_count
+            self.events.append(self._step_text(step))
+        handler = {
+            STEP_LEAVE_HIDING: self._plan_leave_hiding, STEP_GO_TO: self._plan_go_to,
+            STEP_GO_TO_EXIT: self._plan_go_to, STEP_ESCAPE: self._plan_escape,
+            STEP_COLLECT: self._plan_collect, STEP_HIDE: self._plan_hide, STEP_WAIT: self._plan_wait,
+        }[step.kind]
+        return handler(world, step, state)
+
+    def _plan_walk(self, world, state, make_step):
+        """Walk for a plan step. Returns 'walking', 'arrived' or 'failed' (after 3 tries)."""
+        if self._step is None:
+            if self._retry_wait > 0:
+                self._retry_wait -= self._dt
+                return "walking"
+            step = make_step()
+            if step is None or not self._walk_to(world, step):
+                self._step = None
+                state["fails"] = state.get("fails", 0) + 1
+                self._retry_wait = RETRY_TIME
+                return "failed" if state["fails"] >= 3 else "walking"
+            return "walking"
+        if world.walker.is_active:
+            return "walking"
+        self._walking = False
+        step, self._step = self._step, None
+        if player_tile(world.tilemap, world.player) in step.tiles:
+            return "arrived"
+        state["fails"] = state.get("fails", 0) + 1           # stuck or blocked: try again
+        self._retry_wait = RETRY_TIME
+        return "failed" if state["fails"] >= 3 else "walking"
+
+    def _walk_step_to(self, world, name, kind="go_to"):
+        """A Step toward a target name (room, exit, loot, hiding spot), or None if unreachable."""
+        target = self._targets.get(name)
+        if target is None or not target.tiles:
+            return None
+        goal, _ = self._best_tile(world, target.tiles, player_tile(world.tilemap, world.player),
+                                  len(target.tiles))
+        return None if goal is None else Step(kind, name, target.tiles, goal)
+
+    def _plan_leave_hiding(self, world, step, state):
+        if not world.player.hidden:
+            self._next_step()
+            return False
+        state["presses"] = state.get("presses", 0) + 1
+        if state["presses"] > MAX_E_PRESSES:
+            self._skip_step("couldn't leave the hiding spot")
+            return False
+        return True                                           # E leaves hiding first (E priority)
+
+    def _plan_go_to(self, world, step, state):
+        name = "exit" if step.kind == STEP_GO_TO_EXIT else step.target
+        result = self._plan_walk(world, state, lambda: self._walk_step_to(world, name))
+        if result == "arrived":
+            self._next_step()
+        elif result == "failed":
+            self._skip_step(f"couldn't reach {self._label_of(name)}")
+        return False
+
+    def _plan_escape(self, world, step, state):
+        mission = world.mission
+        if not mission.requirement_met:
+            self._skip_step(f"escaping - we need ${mission.shortfall:,} more loot first")
+            return False
+        if state.get("at_exit"):
+            interaction = find_interaction(world.player, mission, world.tilemap)
+            if interaction is not None and interaction.kind == KIND_EXIT and self._press_e():
+                return True                                   # update() ends it as complete
+            self._skip_step("couldn't use the exit")
+            return False
+        result = self._plan_walk(world, state, lambda: self._walk_step_to(world, "exit", "exit"))
+        if result == "arrived":
+            state["at_exit"] = True
+        elif result == "failed":
+            self._skip_step("couldn't reach the exit")
+        return False
+
+    def _scope_names(self, world, scope):
+        """Target names of the remaining loot a collect_loot scope covers."""
+        loot = [t for t in self._targets.values() if t.kind == "loot"]
+        if scope.startswith("room:"):
+            room_id = scope.split(":", 1)[1]
+            return {t.name for t in loot
+                    if world.tilemap.room_id_at(*_item_tile(world.mission, t.name)) == room_id}
+        if scope.startswith("loot:"):
+            return {t.name for t in loot if t.name == scope}
+        return {t.name for t in loot}                        # "all" and "nearest"
+
+    def _plan_collect(self, world, step, state):
+        mission = world.mission
+        wanted = 1 if step.scope == "nearest" else step.count
+        collected = mission.collected_count - state["collected_at_start"]
+        names = self._scope_names(world, step.scope) - self._blacklist
+        if (wanted is not None and collected >= wanted) or not names:
+            missed = len(self._scope_names(world, step.scope) & self._blacklist)
+            if missed:
+                self._plan_skipped.append(f"{missed} item(s) I couldn't reach")
+            self._next_step()
+            return False
+        if self._step is None:
+            if self._retry_wait > 0:
+                self._retry_wait -= self._dt
+                return False
+            start = player_tile(world.tilemap, world.player)
+            if step.scope == "nearest":
+                target, goal, _ = resolve_target("nearest_loot", self._targets, world.tilemap, world.player)
+                loot = None if goal is None else Step("loot", target.name, target.tiles, goal)
+            else:
+                loot = self._best_loot(world, self._targets, start, only=names)
+            if loot is None:                                  # nothing in scope can be reached
+                self._blacklist |= names
+                return False
+            if not self._walk_to(world, loot):
+                self._blacklist.add(loot.name)
+                self._step = None
+            return False
+        if world.walker.is_active:
+            return False
+        self._walking = False
+        loot, self._step = self._step, None
+        if player_tile(world.tilemap, world.player) not in loot.tiles:
+            self._blacklist.add(loot.name)
+            return False
+        interaction = find_interaction(world.player, mission, world.tilemap)
+        if interaction is not None and interaction.kind == KIND_COLLECT:
+            self._expect = (loot.name, mission.collected_count)
+            return True
+        self._nudge = (loot, NUDGE_TIME)
+        return self._edge_toward_loot(world)
+
+    def _hiding_spot_for(self, world, target_name):
+        """The cheapest reachable hiding spot for a hide step's target, as a Step, or a reason."""
+        tilemap, mission = world.tilemap, world.mission
+        spots = [t for t in self._targets.values() if t.kind == "hiding_spot" and t.tiles]
+        if target_name.startswith("hiding_spot:"):
+            spots = [t for t in spots if t.name == target_name]
+        elif target_name.startswith("room:"):
+            room_id = target_name.split(":", 1)[1]
+            spots = [t for t in spots if tilemap.room_id_at(*t.tiles[0]) == room_id]
+        if not spots:
+            return None, f"hiding in {self._label_of(target_name)} (no hiding spot there)"
+        # E grabs loot before it hides, so a spot with loot in reach would collect it:
+        # skip those spots rather than take loot you didn't ask for.
+        size, reach = tilemap.tile_size, settings.INTERACT_RANGE
+        free = [t for t in spots if not any(
+            math.hypot((item.x - t.tiles[0][0]) * size, (item.y - t.tiles[0][1]) * size) <= reach + size / 2
+            for item in mission.remaining_loot)]
+        if not free:
+            return None, "hiding there (the only spot has loot in reach, and E would grab it)"
+        start = player_tile(tilemap, world.player)
+        best, best_cost = None, None
+        for spot in free:
+            cost = route_cost(tilemap, start, spot.tiles[0], world.guards)
+            if cost is not None and (best_cost is None or cost < best_cost):
+                best, best_cost = Step("hide", spot.name, spot.tiles, spot.tiles[0]), cost
+        return (best, None) if best is not None else (None, "hiding (couldn't reach a hiding spot)")
+
+    def _plan_hide(self, world, step, state):
+        if world.player.hidden and state.get("pressed"):
+            self._next_step()                                 # hidden: stay hidden, carry on
+            return False
+        if state.get("at_spot"):
+            state["presses"] = state.get("presses", 0) + 1
+            interaction = find_interaction(world.player, world.mission, world.tilemap)
+            if state["presses"] <= MAX_E_PRESSES and interaction is not None and interaction.kind == KIND_HIDE:
+                state["pressed"] = True
+                return True
+            self._skip_step("hiding (E didn't work at that spot)")
+            return False
+        if "spot" not in state:
+            spot, reason = self._hiding_spot_for(world, step.target)
+            if spot is None:
+                self._skip_step(reason)
+                return False
+            state["spot"] = spot
+        result = self._plan_walk(world, state, lambda: state["spot"])
+        if result == "arrived":
+            state["at_spot"] = True
+        elif result == "failed":
+            self._skip_step("hiding (couldn't reach the hiding spot)")
+        return False
+
+    def _plan_wait(self, world, step, state):
+        state["left"] = state.get("left", step.seconds) - self._dt
+        if state["left"] <= 0:
+            self._next_step()
+        return False
+
     # --- Danger: evade, hide, wait, resume -----------------------------------------------
 
     def _begin_evade(self, world, announce):
@@ -575,12 +881,15 @@ class Autopilot:
         if world.player.hidden:
             self._set_mode(MODE_HIDE_WAIT)
             return
-        refuge = self._choose_refuge(world)
+        # A plan only steps out of sight; it never hides unless a step says so.
+        plan = self.objective.kind == OBJ_PLAN
+        refuge = self._choose_refuge(world, allow_hiding=not plan)
         if refuge is not None and self._walk_to(world, refuge):
             self._set_mode(MODE_EVADE)
             self._refuge_picks = 0
             if announce:
-                self.events.append("Flashlight! Ducking out of sight.")
+                self.events.append("Flashlight! Stepping out of sight." if plan else
+                                   "Flashlight! Ducking out of sight.")
             elif self.objective.kind == OBJ_HIDE_AND_WAIT:
                 self.events.append("Finding a hiding spot...")
             return
@@ -589,14 +898,17 @@ class Autopilot:
         if announce:
             self.events.append("Nowhere to hide - keeping still and hoping!")
 
-    def _choose_refuge(self, world):
-        """The cheapest unwatched hiding spot, else an unseen tile near the thief, else None."""
+    def _choose_refuge(self, world, allow_hiding=True):
+        """The cheapest unwatched hiding spot, else an unseen tile near the thief, else None.
+        allow_hiding=False skips the hiding spots (a plan only steps out of sight)."""
         tilemap, guards = world.tilemap, world.guards
         start = player_tile(tilemap, world.player)
         targets = build_targets(tilemap, world.mission)
 
         best, best_cost = None, None
         for target in targets.values():
+            if not allow_hiding:
+                break
             if target.kind != "hiding_spot" or not target.tiles:
                 continue
             tile = target.tiles[0]
@@ -637,7 +949,7 @@ class Autopilot:
                 self._recheck = 0.0
                 if tile_watched(world.guards, world.tilemap, self._step.goal) and self._refuge_picks < 3:
                     self._refuge_picks += 1
-                    refuge = self._choose_refuge(world)
+                    refuge = self._choose_refuge(world, allow_hiding=self.objective.kind != OBJ_PLAN)
                     if refuge is not None:
                         self._walk_to(world, refuge)
             return False

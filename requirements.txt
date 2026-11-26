@@ -9,6 +9,5 @@ pytest>=8.0
 # Models are NOT installed by pip: see models/ (git-ignored).
 vosk>=0.3.45,<0.4
 faster-whisper>=1.2.1,<2
-pyttsx3>=2.99,<3
 sounddevice>=0.5.6,<0.6
 numpy>=2.2,<3
