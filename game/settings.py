@@ -102,6 +102,10 @@ GUARD_VISION_RANGE = 7 * TILE_SIZE       # how far the flashlight reaches, pixel
 GUARD_VISION_ANGLE = 70                  # full width of the flashlight cone, DEGREES
 VISION_RAY_COUNT = 48                    # rays used to draw/clip one cone
 ALERT_HOLD_TIME = 1.0                    # seconds a guard stays "spotted" after losing sight
+# Catching (Phase 7): a guard catches the thief when it SEES the thief right now and the two
+# collision boxes (PLAYER_SIZE and GUARD_SIZE) touch. CATCH_REACH adds pixels to that gap;
+# 0 means the boxes must really touch or overlap. Being spotted alone never ends the game.
+CATCH_REACH = 0
 
 COLOR_GUARD_UNIFORM = (58, 84, 150)      # navy uniform
 COLOR_GUARD_UNIFORM_DARK = (34, 52, 104)
@@ -148,3 +152,51 @@ COLOR_HUD_BAR_BACK = (52, 46, 66)
 COLOR_HIDDEN = (104, 158, 236)           # the "hidden" ring and status
 COLOR_HINT = (255, 255, 255)             # pulsing ring on a usable hiding spot
 COLOR_OVERLAY_DIM = (8, 6, 16, 170)      # darkens the screen behind the mission-complete panel
+
+# --- Click-to-walk (Phase 6) -------------------------------------------------
+AUTOWALK_ARRIVAL_DISTANCE = 4   # px: close enough to a route point to move on to the next one
+AUTOWALK_STUCK_TIME = 0.6       # seconds without progress before the walk gives up
+AUTOWALK_INVALID_TIME = 0.8     # seconds the red "can't go there" marker stays visible
+ROUTE_DOT_SPACING = 14          # px between the dots of the drawn route
+
+COLOR_ROUTE = (70, 150, 255)             # route dots
+COLOR_ROUTE_DEST = (60, 214, 140)        # destination ring
+COLOR_ROUTE_INVALID = (236, 70, 70)      # marker for a click on a spot you can't reach
+
+
+# --- Chico, the AI companion (Phase 7) ----------------------------------------
+# The API KEY is never stored here: it comes from the GEMINI_API_KEY environment
+# variable or a git-ignored .env file (see .env.example and game/gemini_client.py).
+CHICO_DEFAULT_MODEL = "gemini-2.5-flash"  # used when GEMINI_MODEL is not set
+CHICO_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+CHICO_TIMEOUT = 12.0          # seconds before a Gemini request is given up
+CHICO_COOLDOWN = 2.0          # seconds between two requests (protects the free-tier limits)
+CHICO_MAX_REPLY_AGE = 15.0    # seconds: an older reply is stale and its action is not carried out
+CHICO_MAX_DRIFT_TILES = 3     # tiles the thief may move between asking and Chico acting
+CHICO_NEAREST_HIDING = 3      # how many nearby hiding spots Chico is told about
+CHICO_MAX_INPUT_CHARS = 120   # longest message the player can type
+CHICO_MAX_SAY_CHARS = 300     # longer replies from Chico are cut short
+CHICO_LOG_SIZE = 40           # chat messages kept in memory
+
+CHAT_PANEL_WIDTH = 470        # px, the chat panel in the bottom-right corner
+CHAT_VISIBLE_LINES = 9        # wrapped text lines shown at once
+CHAT_FONT_SIZE = 20
+CHAT_WRAP_CHARS = 48          # roughly how many characters fit on one panel line
+
+COLOR_CHICO = (255, 176, 72)             # Chico's name and his lines (warm orange)
+COLOR_CHAT_PLAYER = (150, 200, 255)      # the thief's own lines
+COLOR_CHAT_SYSTEM = (190, 186, 206)      # "Chico is offline" and similar notes
+COLOR_CHAT_INPUT = (44, 38, 62, 235)     # the text box
+COLOR_PAUSE_DIM = (8, 6, 16, 110)        # darkens the game while paused for advice
+
+# --- Chico's autopilot: ongoing objectives (Phase 7) ---------------------------------
+AUTOPILOT_DANGER_TILES = 3.5      # a guard this close, roughly facing the thief with a clear view, is a threat
+AUTOPILOT_DANGER_MARGIN = 25      # degrees added to each side of a guard's cone when judging "about to see"
+AUTOPILOT_SAFE_TIME = 1.5         # seconds without any threat before Chico leaves cover and resumes
+AUTOPILOT_MAX_HIDE_TIME = 20.0    # never wait in hiding longer than this; then carry on
+AUTOPILOT_LIE_LOW_TIME = 2.5      # seconds out of sight (not hidden) before trying another escape
+AUTOPILOT_REFUGE_MAX_COST = 16    # walking cost (tiles) a hiding spot may be away to count as a refuge
+AUTOPILOT_FLEE_RADIUS = 6         # tiles around the thief searched for an unseen spot to slip into
+AUTOPILOT_MAX_EVADES = 6          # evasions in a row with no progress before Chico gives up the objective
+AUTOPILOT_MAX_FAILURES = 6        # failed steps in a row (blocked, stuck, refused) before giving up
+AUTOPILOT_CANDIDATES = 4          # closest candidates per kind that get a real A* route when planning

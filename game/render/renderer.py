@@ -22,6 +22,8 @@ import OpenGL.GL as gl
 import pygame
 
 from game import settings
+from game.chat_ui import SPEAKER_CHICO, SPEAKER_PLAYER, SPEAKER_SYSTEM
+from game.render import route_drawing
 from game.world.tilemap import TILE_DOOR, TILE_FLOOR, TILE_WALL
 
 # Sizes of drawing details, in pixels.
@@ -428,6 +430,11 @@ class Renderer:
         self._labels = []           # (text, center_x, center_y) in map pixels
 
         self._init_opengl()
+
+    @property
+    def map_offset(self):
+        """Where the map's top-left corner sits on screen, as (x, y) pixels."""
+        return self._map_offset
 
     def _init_opengl(self):
         """One-time OpenGL setup. Requires an existing OpenGL context."""
@@ -845,6 +852,17 @@ class Renderer:
                     _ring(effect.x, effect.y, 10, 18,
                           (*settings.COLOR_HUD_BAD, int(220 * fade)))
 
+    def draw_route(self, walker, player):
+        """Draw the click-to-walk route, destination marker and the red X for a refused click.
+        route_drawing applies the map offset itself, so this is not inside _map_space()."""
+        route_drawing.draw_route_overlay(
+            self._map_offset,
+            walker.route_points(player),
+            walker.destination,
+            walker.invalid_click,
+            walker.invalid_progress,
+        )
+
     def _draw_text(self, text, x, y, color=None, size=22):
         """Draw cached text in screen coordinates (not map coordinates)."""
         if not text:
@@ -936,6 +954,78 @@ class Renderer:
                             settings.COLOR_HUD_TEXT, 26)
             self._draw_text("Press ESC to close the game", x + 105, y + 145,
                             settings.COLOR_HUD_TEXT, 20)
+
+        if hud.caught:                            # Phase 7: a guard caught the thief
+            _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
+            panel_w, panel_h = 440, 190
+            x, y = (self.width - panel_w) / 2, (self.height - panel_h) / 2
+            self._draw_hud_panel(x, y, panel_w, panel_h)
+            self._draw_text("CAUGHT!", x + 150, y + 38, settings.COLOR_HUD_BAD, 44)
+            self._draw_text(f"A guard grabbed you with ${hud.loot_value:,}.", x + 70, y + 100,
+                            settings.COLOR_HUD_TEXT, 26)
+            self._draw_text("Press ESC to close the game", x + 105, y + 145,
+                            settings.COLOR_HUD_TEXT, 20)
+
+    # --- Phase 7: Chico's chat panel ------------------------------------------
+
+    def draw_chat(self, box, thinking=False, online=True, status=None):
+        """Draw Chico's chat (a game.chat_ui.ChatBox) in screen coordinates. Call after draw_hud.
+
+        `status` is Chico's current objective (e.g. "collect $800 and escape (evading)").
+        """
+        margin = 16
+        if not box.is_open:                       # a small reminder of the keys, or Chico's job
+            if status:
+                label = f"Chico: {status}"
+            else:
+                label = "Chico is thinking..." if thinking else "ENTER: talk to Chico    H: advice"
+            width = max(300, min(self.width // 2, len(label) * 9 + 24))
+            self._draw_hud_panel(margin, self.height - 50, width, 34)
+            self._draw_text(label, margin + 12, self.height - 41, settings.COLOR_CHICO, 20)
+            return
+
+        if box.paused:                            # advice mode: the game stands still
+            _rect(0, 0, self.width, self.height, settings.COLOR_PAUSE_DIM)
+            self._draw_hud_panel(margin, self.height - 50, 330, 34)
+            self._draw_text("PAUSED - press H or ESC to resume", margin + 12, self.height - 41,
+                            settings.COLOR_HUD_GOLD, 20)
+
+        line_height = 21
+        status_height = 22 if status else 0
+        width = settings.CHAT_PANEL_WIDTH
+        height = 42 + status_height + settings.CHAT_VISIBLE_LINES * line_height + 48
+        x = self.width - width - margin
+        y = self.height - 90 - height             # stays above the "Press E" prompt row
+        self._draw_hud_panel(x, y, width, height)
+
+        title = "CHICO" if online else "CHICO (offline)"
+        self._draw_text(title, x + 14, y + 10, settings.COLOR_CHICO, 26)
+        if thinking:
+            dots = "." * (1 + (pygame.time.get_ticks() // 400) % 3)
+            self._draw_text("thinking" + dots, x + 150, y + 14, settings.COLOR_CHAT_SYSTEM, 20)
+        else:
+            self._draw_text("Enter: send   Esc: close", x + width - 190, y + 14,
+                            settings.COLOR_CHAT_SYSTEM, 18)
+
+        colors = {
+            SPEAKER_CHICO: settings.COLOR_CHICO,
+            SPEAKER_PLAYER: settings.COLOR_CHAT_PLAYER,
+            SPEAKER_SYSTEM: settings.COLOR_CHAT_SYSTEM,
+        }
+        if status:                                # what Chico is working on right now
+            self._draw_text(f"Objective: {status}"[:settings.CHAT_WRAP_CHARS + 6], x + 14, y + 40,
+                            settings.COLOR_HUD_GOLD, settings.CHAT_FONT_SIZE)
+        for row, (speaker, text) in enumerate(box.log.last_lines()):
+            self._draw_text(text, x + 14, y + 42 + status_height + row * line_height,
+                            colors.get(speaker, settings.COLOR_HUD_TEXT), settings.CHAT_FONT_SIZE)
+
+        box_y = y + height - 40
+        _rect(x + 10, box_y, width - 20, 30, settings.COLOR_CHAT_INPUT)
+        cursor = "|" if (pygame.time.get_ticks() // 500) % 2 == 0 else ""
+        shown = box.text[-(settings.CHAT_WRAP_CHARS - 4):]      # only the end of a long line fits
+        if shown or cursor:
+            self._draw_text("> " + shown + cursor, x + 18, box_y + 7,
+                            settings.COLOR_HUD_TEXT, settings.CHAT_FONT_SIZE)
 
     # --- Cleanup ------------------------------------------------------------
 

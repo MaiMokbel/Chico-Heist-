@@ -17,3 +17,6 @@ Thumbs.db
 
 # Secrets: local API keys (Phase 7 Chico / Gemini). Never commit these.
 .env
+
+# Downloaded speech models (Phase 8 voice): large binary files, never committed.
+models/
