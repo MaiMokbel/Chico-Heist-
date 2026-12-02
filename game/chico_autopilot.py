@@ -132,11 +132,15 @@ class StartResult:
 # --- Reading the danger ----------------------------------------------------------------
 
 def guard_threatens(guard, tilemap, player):
-    """True if this guard sees the thief, is still alerted, or is close and about to see."""
+    """True if this guard sees the thief, is still alerted, is close and about to see, or is
+    so close that it counts whichever way it faces (Chico is faster: he'd run into its back)."""
     if guard.sees_target or guard.is_spotting:
         return True
+    distance = math.hypot(guard.x - player.x, guard.y - player.y)
+    if distance <= settings.AUTOPILOT_CLOSE_TILES * tilemap.tile_size             and line_of_sight(tilemap, guard.x, guard.y, player.x, player.y):
+        return True
     reach = settings.AUTOPILOT_DANGER_TILES * tilemap.tile_size
-    if math.hypot(guard.x - player.x, guard.y - player.y) > reach:
+    if distance > reach:
         return False
     fov = math.radians(guard.vision_angle + 2 * settings.AUTOPILOT_DANGER_MARGIN)
     return (point_in_cone(guard.x, guard.y, guard.facing_angle, fov, reach, player.x, player.y)

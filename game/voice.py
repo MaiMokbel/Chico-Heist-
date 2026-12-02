@@ -56,6 +56,10 @@ ADVICE_PHRASES = ("advice", "advice please", "give me advice", "some advice", "i
 DISABLE_VALUES = ("off", "0", "false", "no")
 
 
+SETTINGS_OFF_TEXT = "Voice: off (Settings)"          # Phase 12
+SETTINGS_OFF_MESSAGE = "Voice is off in Settings."
+
+
 @dataclass(frozen=True)
 class VoiceAction:
     kind: str
@@ -84,9 +88,12 @@ class VoiceController:
         self._factory = listener_factory
         self._listener = None
         self._wanted = voice_wanted(environ)
+        self.off_in_settings = False      # Phase 12: Voice: Off on the settings screen
 
     @property
     def status(self):
+        if self.off_in_settings and self.state != STATE_OFF:
+            return SETTINGS_OFF_TEXT
         return STATUS_TEXT[self.state]
 
     def start(self):
@@ -129,13 +136,28 @@ class VoiceController:
         """V key: close or re-open the microphone. Returns a message for the player."""
         if self._listener is None or self.state == STATE_OFF:
             return "Voice is off."
-        muted = not self._listener.muted
+        if self.off_in_settings:
+            return SETTINGS_OFF_MESSAGE
+        return self.set_muted(not self._listener.muted)
+
+    def set_muted(self, muted):
+        """Close (True) or re-open (False) the microphone. Returns a message for the player."""
+        if self._listener is None or self.state == STATE_OFF:
+            return "Voice is off."
         self._listener.set_muted(muted)
+        if self.state == STATE_LOADING:
+            return "Microphone muted." if muted else "Microphone on."   # READY reports the state
         if muted:
             self.state = STATE_MUTED
             return "Microphone muted. Press V to listen again."
         self.state = STATE_LISTENING
         return "Microphone on."
+
+    def set_voice_on(self, on):
+        """Settings screen Voice: On / Off (Phase 12). Off keeps the microphone closed
+        (the mute above) and V cannot open it; the models may still be loaded."""
+        self.off_in_settings = not on
+        self.set_muted(not on)
 
     def shutdown(self):
         """Stop the thread and release the microphone. Safe to call twice."""

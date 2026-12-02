@@ -14,6 +14,8 @@ walk straight through a corner without stopping.
     guard_hall      walks office -> hallway and back (ping-pong), through the
                     office/hallway door; it begins deep in the office so the
                     thief, who starts in the hallway, has time to move
+
+All three chase the thief when they see them (chases=True, Phase 9).
 """
 
 import logging
@@ -27,6 +29,7 @@ GUARDS = [
         id="guard_kitchen",
         waypoints=((2, 4), (11, 4), (11, 10), (2, 10)),
         wait_time=0.8,
+        chases=True,
     ),
     GuardConfig(
         id="guard_living",
@@ -34,8 +37,9 @@ GUARDS = [
         ping_pong=True,
         wait_time=1.5,
         speed=70,
-        vision_range=256,
-        vision_angle=60,
+        vision_range=192,
+        vision_angle=50,
+        chases=True,
     ),
     GuardConfig(
         id="guard_hall",
@@ -43,7 +47,8 @@ GUARDS = [
         ping_pong=True,
         wait_time=1.5,
         speed=90,
-        vision_angle=80,
+        vision_angle=60,
+        chases=True,
     ),
 ]
 

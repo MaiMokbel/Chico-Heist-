@@ -14,13 +14,18 @@ Stage 0 and are frozen; do not change them without testing on NEW audio):
   2. "she could" / "she cool" / "is she cool" at the very START of the phrase.
      Ordinary sentences also start like that ("She could do it tomorrow"), so
      this match only counts when the rest of the phrase contains a game word
-     from settings.VOICE_GAME_WORDS (the safeguard).
+     from GAME_WORDS: settings.VOICE_GAME_WORDS + every level's room names (the safeguard).
 """
 
 import re
 from dataclasses import dataclass
 
 from game import settings
+from game.levels import all_room_words
+
+# The game words for the safeguard: the action words from settings plus the room names of
+# EVERY level, read from the level data (Phase 11), e.g. "wine cellar" or "foyer".
+GAME_WORDS = tuple(dict.fromkeys(settings.VOICE_GAME_WORDS + all_room_words()))
 
 SOUND_ALIKE = re.compile(r"(?<![a-z'])(?:ch|sh)(?:i|ee|ea|e)(?:k|c|ck)(?:o|u|ou|oh)(?![a-z])")
 SPLIT_START = re.compile(r"^(?:(?:hey|ok|okay|hmm+|um)[ ,]+)?(?:is )?she (?:could|cool|co)\b")
@@ -45,7 +50,7 @@ def normalize(text):
 def has_game_word(text, words=None):
     """True if the text contains one of the game words as a whole word (or phrase)."""
     text = f" {normalize(text)} "
-    for word in (settings.VOICE_GAME_WORDS if words is None else words):
+    for word in (GAME_WORDS if words is None else words):
         if f" {word} " in text:
             return True
     return False

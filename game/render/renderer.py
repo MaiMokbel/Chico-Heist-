@@ -581,8 +581,11 @@ class Renderer:
 
     # --- Loading a map ------------------------------------------------------
 
-    def load_map(self, tilemap):
+    def load_map(self, tilemap, floor_colors=None):
         """Read a TileMap and prepare everything needed to draw it.
+
+        floor_colors: room id -> (r, g, b) for this map's floors (Phase 11: each level
+        brings its own); None uses settings.ROOM_FLOOR_COLORS (the level 1 house).
 
         The floors, walls, doors and furniture never change, so we record
         their drawing commands ONCE into OpenGL "display lists" (one for the
@@ -592,6 +595,7 @@ class Renderer:
         """
         self._free_map()
         self._tilemap = tilemap
+        self._floor_colors = settings.ROOM_FLOOR_COLORS if floor_colors is None else floor_colors
 
         # Center the map. Whole pixels only, so tiles stay crisp and aligned.
         self._map_offset = (
@@ -647,7 +651,7 @@ class Renderer:
                 elif kind == TILE_DOOR:
                     color = settings.COLOR_DOOR_FLOOR
                 else:
-                    color = settings.ROOM_FLOOR_COLORS[tilemap.room_id_at(tile_x, tile_y)]
+                    color = self._floor_colors[tilemap.room_id_at(tile_x, tile_y)]
                     if (tile_x + tile_y) % 2 == 0:  # subtle checkered floor
                         color = shade(color, settings.FLOOR_PATTERN_STEP)
                 _set_color(color)
@@ -918,6 +922,11 @@ class Renderer:
         _rect(bar_x, bar_y, bar_w * max(0.0, min(1.0, hud.progress)), bar_h,
               settings.COLOR_HUD_GOOD if hud.requirement_met else settings.COLOR_HUD_GOLD)
 
+        if hud.level_count > 1:                   # Phase 11: "Level 2/3 - The Townhouse"
+            self._draw_hud_panel(margin, margin + 98, 290, 32)
+            self._draw_text(f"Level {hud.level_number}/{hud.level_count} - {hud.level_name}",
+                            margin + 14, margin + 106, settings.COLOR_HUD_TEXT, 22)
+
         if hud.hidden:
             status = "HIDING - STILL VISIBLE!" if hud.hidden_seen else "HIDING - press E to leave"
             self._draw_hud_panel(self.width - 300, margin, 284, 42)
@@ -943,7 +952,9 @@ class Renderer:
             self._draw_hud_panel(x, 20, width, 42)
             self._draw_text(hud.message, x + 16, 30, color, 22)
 
-        if hud.complete:
+        if hud.complete and hud.level_count > 1:  # Phase 11: level complete / you win
+            self._draw_end_panel(*self._level_end_lines(hud))
+        elif hud.complete:
             _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
             panel_w, panel_h = 440, 190
             x, y = (self.width - panel_w) / 2, (self.height - panel_h) / 2
@@ -952,7 +963,7 @@ class Renderer:
                             settings.COLOR_HUD_GOOD, 38)
             self._draw_text(f"You escaped with ${hud.loot_value:,}.", x + 100, y + 100,
                             settings.COLOR_HUD_TEXT, 26)
-            self._draw_text("Press ESC to close the game", x + 105, y + 145,
+            self._draw_text("Press R to play again or ESC to quit", x + 75, y + 145,
                             settings.COLOR_HUD_TEXT, 20)
 
         if hud.caught:                            # Phase 7: a guard caught the thief
@@ -963,8 +974,58 @@ class Renderer:
             self._draw_text("CAUGHT!", x + 150, y + 38, settings.COLOR_HUD_BAD, 44)
             self._draw_text(f"A guard grabbed you with ${hud.loot_value:,}.", x + 70, y + 100,
                             settings.COLOR_HUD_TEXT, 26)
-            self._draw_text("Press ESC to close the game", x + 105, y + 145,
-                            settings.COLOR_HUD_TEXT, 20)
+            again = ("Press R to retry this level or ESC to quit" if hud.level_count > 1
+                     else "Press R to play again or ESC to quit")
+            self._draw_centered_text(again, y + 145, settings.COLOR_HUD_TEXT, 20)
+
+    @staticmethod
+    def _level_end_lines(hud):
+        """Title, colour and lines for the end of a level (Phase 11)."""
+        if hud.final_level:
+            return ("YOU WIN!", settings.COLOR_HUD_GOOD,
+                    [f"All {hud.level_count} levels done - last haul ${hud.loot_value:,}.",
+                     "Press R to play again from level 1 or ESC to quit"])
+        return ("LEVEL COMPLETE!", settings.COLOR_HUD_GOOD,
+                [f"You escaped {hud.level_name} with ${hud.loot_value:,}.",
+                 "Press Enter for the next level",
+                 "R replays this level, ESC quits"])
+
+    def _draw_end_panel(self, title, title_color, lines):
+        _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
+        panel_w, panel_h = 480, 120 + 36 * len(lines)
+        y = (self.height - panel_h) / 2
+        self._draw_hud_panel((self.width - panel_w) / 2, y, panel_w, panel_h)
+        self._draw_centered_text(title, y + 34, title_color, 40)
+        for index, line in enumerate(lines):
+            self._draw_centered_text(line, y + 96 + 36 * index, settings.COLOR_HUD_TEXT,
+                                     24 if index == 0 else 21)
+
+    def _draw_centered_text(self, text, y, color, size):
+        width = pygame.font.Font(None, int(size)).size(str(text))[0]
+        self._draw_text(text, (self.width - width) / 2, y, color, size)
+
+    # --- Phase 12: the start menu and settings screen -------------------------
+
+    def draw_menu(self, menu, labels, title, subtitle, hint):
+        """Dim the map, then draw a title and one button per menu item.
+
+        The buttons sit at exactly menu.button_rects(), the same rectangles the
+        mouse is checked against, so hovering and clicking match the picture.
+        """
+        _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
+        self._draw_centered_text(title, 140, settings.COLOR_HUD_GOLD, 84)
+        self._draw_centered_text(subtitle, 222, settings.COLOR_HUD_TEXT, 30)
+        for index, (rect, text) in enumerate(zip(menu.button_rects(self.width), labels)):
+            x, y, width, height = rect
+            selected = index == menu.selected
+            _rect(x + 4, y + 5, width, height, (0, 0, 0, 90))            # cartoon drop shadow
+            _rect(x, y, width, height,
+                  settings.COLOR_MENU_SELECTED if selected else settings.COLOR_MENU_BUTTON)
+            _outline(x, y, width, height, (255, 255, 255, 200) if selected else (150, 136, 180, 220), 3)
+            color = settings.COLOR_MENU_SELECTED_TEXT if selected else settings.COLOR_HUD_TEXT
+            text_height = pygame.font.Font(None, 34).size(str(text))[1]
+            self._draw_centered_text(text, y + (height - text_height) / 2, color, 34)
+        self._draw_centered_text(hint, self.height - 70, settings.COLOR_HUD_TEXT, 22)
 
     # --- Phase 7: Chico's chat panel ------------------------------------------
 

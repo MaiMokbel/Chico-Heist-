@@ -191,6 +191,7 @@ COLOR_PAUSE_DIM = (8, 6, 16, 110)        # darkens the game while paused for adv
 
 # --- Chico's autopilot: ongoing objectives (Phase 7) ---------------------------------
 AUTOPILOT_DANGER_TILES = 3.5      # a guard this close, roughly facing the thief with a clear view, is a threat
+AUTOPILOT_CLOSE_TILES = 2.0       # a guard this close with a clear view is a threat whichever way it faces
 AUTOPILOT_DANGER_MARGIN = 25      # degrees added to each side of a guard's cone when judging "about to see"
 AUTOPILOT_SAFE_TIME = 1.5         # seconds without any threat before Chico leaves cover and resumes
 AUTOPILOT_MAX_HIDE_TIME = 20.0    # never wait in hiding longer than this; then carry on
