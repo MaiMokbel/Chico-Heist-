@@ -1,321 +1,173 @@
 # Sneaky Heist
 
-A 2D top-down cartoon stealth game in the spirit of *Robbery Bob*. You play a
-thief who sneaks through a house, collects loot, and avoids guards with
-flashlights.
+A 2D top-down cartoon stealth game made with **Python, Pygame and OpenGL**.
 
-The game is built in small phases so each step is easy to understand.
+## 1. The game
 
-**Current status: Phase 4, security guards.** You can walk a thief around the
-house while three guards patrol it with flashlights. A guard that sees you
-shows a clear warning; being seen has no consequence yet. There is no loot yet.
+You play a thief sneaking through three buildings. In each level you must collect
+enough loot, then reach the exit without being caught.
 
-## Prerequisites
+- **Guards** patrol each level with flashlights. Their light is blocked by walls and
+  furniture, so you can only be seen inside the lit area.
+- When a guard sees you, its light turns red and it **chases** you. If you get out of
+  sight, it searches where it last saw you, then goes back to its patrol.
+- If a guard reaches you while it can see you, you are **caught** and the level restarts.
+- You can **hide** behind some furniture. Hiding is cover, not invisibility: a guard
+  with a clear view can still spot you.
+- **Chico** is your AI sidekick. You can type or speak orders to him ("Chico, go to the
+  kitchen and collect the loot"). He uses Google Gemini to understand you, and the game
+  plans and carries out the steps safely, hiding from guards and then carrying on.
 
-- **Python 3.10 or newer.** Check with `python --version`.
-- A computer with a display and OpenGL support. Any reasonably recent
-  graphics driver should work; the game uses simple legacy OpenGL.
-- Internet access once, to download the packages below.
+**Levels**
 
-Dependencies (listed in `requirements.txt`):
+| Level | Name | Rooms |
+|---|---|---|
+| 1 | The House | 5 |
+| 2 | The Townhouse | 7 |
+| 3 | The Apartment | 9 |
 
-| Package    | Why it is needed                                                  |
-|------------|-------------------------------------------------------------------|
-| `pygame`   | Creates the window, reads the keyboard, runs the timing, and turns room-name text into images |
-| `PyOpenGL` | Draws the graphics through OpenGL                                 |
-| `pytest`   | Runs the automated tests                                          |
+Finish level 3 to win.
 
-## Installation (Windows PowerShell)
+## 2. How to play
+
+**Menu**
+
+| Key | Action |
+|---|---|
+| Up / Down or W / S, or the mouse | Choose an option |
+| Enter or mouse click | Select |
+| Left / Right or A / D | Change a setting |
+| Esc | Back from Settings; on the main menu, quit |
+
+Settings: **Difficulty** (Easy / Normal / Hard), **Voice** (On / Off), **Sound** (On / Off).
+
+**In the game**
+
+| Key | Action |
+|---|---|
+| W A S D or arrow keys | Move the thief |
+| Left mouse click | Walk to that spot automatically (a route is drawn) |
+| E | Collect loot, hide / leave a hiding spot, or use the exit |
+| Enter | Open Chico's chat and type an order or question |
+| H | Ask Chico for advice (the game pauses) |
+| V | Mute or unmute the microphone |
+| R | Play again after being caught or after finishing a level |
+| Enter (level complete) | Go to the next level |
+| Esc | Close the chat; otherwise quit the game |
+
+Moving with the keyboard or clicking always cancels whatever Chico is doing.
+
+**Talking to Chico**
+
+- Start every spoken order with **"Chico"**, for example:
+  - "Chico, go to the living room and collect the loot there"
+  - "Chico, collect enough money and then escape"
+  - "Chico, hide" / "Chico, stop" / "Chico, advice"
+- Short typed commands work instantly without the internet: `exit`, `hide`, `loot`,
+  a room name, `heist`, `explore`, `escape`, `stop`, `resume`, `help`.
+- Longer sentences are sent to Gemini.
+- **Tip:** use headphones when using voice, so game sounds don't reach the microphone.
+
+## 3. Setup (Windows, PowerShell)
+
+Requirements: **Python 3.10 or newer** and a graphics card with OpenGL support.
 
 Run these from the project folder (the one containing `main.py`):
 
 ```powershell
-# 1. Create an isolated virtual environment named "venv"
 python -m venv venv
-
-# 2. Activate it (your prompt will start with "(venv)")
-venv\Scripts\Activate.ps1
-
-# 3. Install the dependencies
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-If step 2 fails with a message that scripts are disabled, allow scripts for
-this PowerShell window only, then try again:
+**Run the game**
 
 ```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-venv\Scripts\Activate.ps1
+venv\Scripts\python.exe main.py
 ```
 
-If `python` is not found, try `py -m venv venv` instead (the Python launcher
-for Windows).
+To start directly on a level (for testing): `$env:SNEAKY_LEVEL = "2"`, then run the game.
+Remove it again with `Remove-Item Env:SNEAKY_LEVEL`.
 
-> macOS / Linux equivalent: `python3 -m venv venv`, then
-> `source venv/bin/activate`, then the same `pip` commands.
-
-## Running the game
-
-With the virtual environment active:
+**Run the tests**
 
 ```powershell
-python main.py
+venv\Scripts\python.exe -m pytest
 ```
 
-You should see the whole house from above: five colored rooms, walls, door
-gaps, furniture, room names, and a green EXIT mat in the hallway, with the thief
-standing in the hallway and three guards patrolling with yellow flashlight
-beams. The window title shows the measured frames per second.
-Close the window with its close button, or press **ESC**.
+**Chico's Gemini key (optional)**
 
-### Controls
+Without a key the game still works, but Chico only understands the short commands.
 
-| Key | Action |
-|-----|--------|
-| **W** or **Up arrow** | Move up |
-| **S** or **Down arrow** | Move down |
-| **A** or **Left arrow** | Move left |
-| **D** or **Right arrow** | Move right |
-| **ESC** | Quit |
+1. Create a key at https://aistudio.google.com/apikey
+2. Copy `.env.example` to a new file named `.env`.
+3. Put your key and the model in `.env`:
+   ```
+   GEMINI_API_KEY=your-key-here
+   GEMINI_MODEL=gemini-3.5-flash-lite
+   ```
+4. Check it works: `venv\Scripts\python.exe -m game.gemini_client --check`
 
-Hold two keys (for example **W** and **D**) to move diagonally; diagonal speed
-is the same as straight speed. Release all keys and the thief stops. Walls and
-solid furniture block you, but you slide along them, walk through door gaps,
-and can walk over rugs.
+`.env` is ignored by git, so your key is never committed. Never put a real key in
+`.env.example`.
 
-### Staying out of sight
+**Voice control (optional)**
 
-Each guard carries a flashlight; the yellow beam shows exactly what that guard
-can see. Beams are stopped by walls and solid furniture, so you can hide behind
-them, but they pass through door gaps and over rugs. If any part of the thief
-is inside a beam with a clear line of sight, that guard has **spotted** you:
-its beam and cap turn red, a red "!" appears above the guard, and your thief
-gets a pulsing red ring and a "!" of its own. The warning lasts about a second
-after you break line of sight. Nothing else happens yet: guards do not chase,
-and there is no game over.
+Voice needs a microphone and two speech models in the `models/` folder (ignored by git).
+If anything is missing, voice turns itself off and the game still works.
 
-## Running the tests
+1. **Vosk** (detects "Chico"): download `vosk-model-small-en-us-0.15` from
+   https://alphacephei.com/vosk/models and unzip it to `models/vosk-model-small-en-us-0.15`.
+2. **Whisper** (understands the order): download the `base.en` model once into `models/whisper`:
+   ```powershell
+   venv\Scripts\python.exe -c "from faster_whisper import WhisperModel; WhisperModel('base.en', download_root='models/whisper')"
+   ```
 
-```powershell
-pytest
-```
+To turn voice off completely, set `$env:CHICO_VOICE = "off"` or choose Voice: Off in Settings.
 
-The tests do not open a window or need a graphics card.
+## 4. Project files
 
-## The house
+**Project root**
+- `main.py`: Starts the game by creating the `Game` object and running it.
 
-The house is **one connected map**, not five levels. It is 40 x 22 tiles
-(1280 x 704 pixels at 32 px per tile), which fits the 1280 x 720 window; the
-map is centered, leaving a thin 8 px margin above and below. Tiles are never
-stretched.
+**`game/`**
+- `game.py`: The main game loop that handles input, updates the world and draws each frame, and switches between the menu, settings and playing.
+- `settings.py`: Holds all the game's constants, such as window size, speeds, colors, timings, guard and difficulty numbers, and voice and sound settings.
+- `input.py`: Turns keyboard keys (WASD and arrows) into a movement direction and checks whether any movement key is held.
+- `player.py`: Defines the thief, with his position, movement, speed and hiding state.
+- `collision.py`: Moves a collision box in small steps and stops it at walls and solid furniture.
+- `guard.py`: Defines the guards and their states: patrolling waypoints, chasing, searching, returning to patrol, and looking for the thief.
+- `vision.py`: Calculates what a guard can see by ray casting against walls and furniture, and builds the flashlight's visibility shape.
+- `pathfinding.py`: Finds the shortest walkable route between two tiles with the A* algorithm, without cutting diagonal corners.
+- `autowalk.py`: Turns a mouse click into a map tile, plans a route with A*, and walks the thief along it (click-to-walk).
+- `interaction.py`: Handles the E key (collect loot, hide, leave hiding, exit), the feedback messages, and the per-frame world update with guards and catching.
+- `mission.py`: Tracks the loot, the hiding spots, the required loot value, and whether the mission is complete.
+- `levels.py`: Defines the three levels and builds each level's map, guards and mission from its data.
+- `difficulty.py`: Applies Easy, Normal or Hard by scaling the guards' vision range, chase speed and lost-sight time.
+- `menu.py`: Contains the logic for the start menu and the settings screen (selection, keys and mouse clicks).
+- `sound.py`: Generates the sound effects in code with numpy and plays them for game events.
+- `chat_ui.py`: Holds Chico's chat box and its message log (typing, opening, closing and advice mode).
+- `chico.py`: Controls Chico: it handles quick commands locally, sends other requests to Gemini in a background thread, and carries out the replies.
+- `chico_actions.py`: Reads and checks Gemini's JSON replies (chat, advice, move, objective, plan, stop) and rejects invalid ones.
+- `chico_context.py`: Builds the game snapshot sent to Gemini (thief, guards, loot, rooms) and the list of places Chico may go.
+- `chico_autopilot.py`: Carries out Chico's plans and objectives step by step, avoiding guards by hiding, waiting and resuming.
+- `gemini_client.py`: Sends requests to Google's Gemini API using only Python's standard library, and handles errors and timeouts.
+- `voice.py`: Connects voice to the game, turning heard commands into Chico requests, handling muting, and showing the voice status.
+- `voice_listener.py`: Runs the microphone listening in a background thread and passes wake-ups and commands to the game.
+- `voice_engines.py`: Wraps the real microphone, the Vosk wake-word recognizer and the Whisper speech-to-text engine.
+- `voice_wake.py`: Decides whether a heard phrase really starts with "Chico", including the sound-alike and "she could" rules.
 
-```
-        x=0            13            26            39
-  y=0   +-------------+-------------+-------------+
-        |   KITCHEN   | LIVING ROOM |   BEDROOM   |
-        |             D             D             |
-  y=12  +-----D-------+-------------+------D------+
-        |       OFFICE        D      HALLWAY      |
-        |                     |      / ENTRANCE   |
-  y=21  +---------------------+-------------------+
-                              x=19
-```
+**`game/render/`**
+- `renderer.py`: Draws everything with OpenGL: the map, furniture, thief, guards, flashlight cones, loot, HUD, chat, overlays and menus.
+- `route_drawing.py`: Draws the click-to-walk route dots and the destination marker with OpenGL.
 
-**Door network** (a ring; each `D` above is a real two-tile gap in a wall):
+**`game/world/`**
+- `tilemap.py`: Stores the map as data (rooms, doors, walls, furniture, markers) and answers questions such as whether a tile is walkable.
+- `house_layout.py`: Defines the level 1 house: its five rooms, doors, furniture, exit and player start.
+- `guard_layout.py`: Defines level 1's guards and their patrol routes, and builds the guards safely.
+- `loot_layout.py`: Defines level 1's loot items, hiding spots and required loot value.
+- `level2_layout.py`: Defines all the data for level 2, "The Townhouse" (7 rooms, guards, loot and hiding spots).
+- `level3_layout.py`: Defines all the data for level 3, "The Apartment" (9 rooms, 5 guards, loot and hiding spots).
 
-```
-Living Room - Kitchen - Office - Hallway - Bedroom - Living Room
-```
-
-The hallway contains the **mission exit** (the green mat, bottom right, not
-used yet) and the `player_start` marker where the thief spawns.
-
-## How the map is represented
-
-All map data is plain Python objects in `game/world/`, with **no OpenGL**.
-Coordinates are integer tiles `(x, y)`: `x` grows to the right, `y` grows
-downward, and `(0, 0)` is the top-left tile.
-
-| Thing        | What it is                                                                 |
-|--------------|----------------------------------------------------------------------------|
-| **Room**     | An ID (`kitchen`, `living_room`, `bedroom`, `office`, `hallway`), a display name, and a rectangle of **floor** tiles (`x, y, width, height`). Walls surround it. |
-| **Door**     | An ID, the two room IDs it joins, and the tiles (two side by side) that open a gap in the wall. |
-| **Furniture**| An ID (`living_sofa`, `bed_01`, ...), a `type`, a `room_id`, a top-left tile, a size in tiles, and `solid` (rugs are not solid). |
-| **Marker**   | A named spot for later phases (`exit`, `player_start`). Only the exit is drawn. |
-| **Tile**     | Every grid square is `"wall"`, `"floor"` or `"door"`.                       |
-
-The tile grid is **built from** the rooms and doors. Everything starts as wall;
-each room's rectangle becomes floor; each door's tiles become door tiles.
-Nothing else is typed in, so a door is always a real opening in a wall, never a
-picture on top of one, and rooms can never disagree with the grid.
-
-Useful questions the `TileMap` can already answer (see `game/world/tilemap.py`):
-`tile_at(x, y)`, `room_id_at(x, y)`, `door_at(x, y)`, `furniture_at(x, y)`,
-`is_walkable(x, y)`, `connected_rooms(room_id)`, and lookups by ID. These only
-*answer* questions; the player's collision (`game/collision.py`) is built on
-`is_walkable`.
-
-## The security guards
-
-There are three guards, defined in `game/world/guard_layout.py`:
-
-| Guard | Patrol |
-|-------|--------|
-| `guard_kitchen` | Walks a loop around the kitchen. |
-| `guard_living` | Walks living room to bedroom through the doorway between them and back. |
-| `guard_hall` | Starts deep in the office, walks out through the office door into the hallway, to its far end and back. |
-
-**Patrols.** A guard walks in a straight line to each waypoint, turns toward the
-next one (smoothly, not instantly), and waits a moment at the stops. Movement
-uses the same `collision.move_box` as the thief, so guards cannot pass through
-walls or solid furniture. Everything scales with `delta_time`, so speed does not
-depend on the frame rate.
-
-**Configuring a guard.** Edit `GUARDS` in `guard_layout.py`. Each entry is a
-`GuardConfig`:
-
-```python
-GuardConfig(
-    id="guard_living",
-    waypoints=((15, 3), (24, 3, 0), (24, 6, 0), (33, 6, 0), (33, 10)),  # tile coordinates
-    ping_pong=True,        # walk there and back; False loops back to the first waypoint
-    wait_time=1.5,         # seconds to pause at a waypoint...
-    speed=70,              # pixels per second
-    vision_range=256,      # how far the beam reaches, in pixels
-    vision_angle=60,       # full width of the beam, in degrees
-)
-```
-
-A waypoint written `(x, y, seconds)` pauses for that many seconds instead of
-`wait_time`. Consecutive waypoints need a clear straight path between them
-(there is no pathfinding yet). When the game starts, every route is checked
-against the map: a guard whose route is blocked or leads inside furniture is
-**not allowed to walk**; it stands still and the problem is printed as a
-warning. A guard that cannot even be placed is skipped, with the reason printed.
-
-**Vision** (`game/vision.py`) is plain geometry with no OpenGL. A ray is walked
-across the tile grid until it meets a wall or solid furniture (the same tiles
-that block walking). The flashlight shape is made from 49 such rays (48 gaps) fanned
-across the beam angle, so it is clipped by obstacles by construction, and
-detection uses the same rays: the thief is seen if the straight line from the
-guard to any of nine points covering the thief's collision box is inside the
-beam's range and angle and is not blocked. A thief peeking out from behind a
-corner is therefore seen as soon as part of the body is exposed.
-
-## Which files do what
-
-| File | Role |
-|------|------|
-| `game/world/house_layout.py` | **Defines the house**: the rooms, doors, furniture and markers. Edit this to change the house. |
-| `game/world/tilemap.py` | The map data structure and its queries. No drawing. |
-| `game/world/guard_layout.py` | **Defines the guards**: IDs, patrol routes, speeds and vision. Edit this to change the guards. `build_guards()` checks the routes and reports problems. |
-| `game/guard.py` | The `Guard`: patrol, turning, waiting, detection state and its flashlight shape. Holds data only; it does not draw. |
-| `game/vision.py` | Ray casting, line of sight, the viewing cone and the flashlight polygon. No drawing. |
-| `game/render/renderer.py` | **Draws the house** by reading a `TileMap`, and draws the player, guards, beams and warnings. The only file that uses OpenGL. |
-| `game/player.py` | The thief: position, size, speed, direction, spawning at `player_start`. Holds data only; it does not draw or read keys. |
-| `game/collision.py` | Moves a box through the map: asks `TileMap.is_walkable` for the tiles it touches, stops flush against obstacles, and slides along them. |
-| `game/input.py` | Turns held keys (WASD / arrows) into a `(dx, dy)` direction. |
-| `game/settings.py` | Window size, tile size, player and guard defaults, and every color. |
-| `game/game.py` | Builds the house, the player and the guards, reads keys, updates, draws in layers, runs the loop. |
-| `main.py` | Entry point. |
-
-The renderer contains **no map geometry**. It loops over the tiles, rooms and
-furniture it is given and draws them; change `house_layout.py` and the picture
-changes with it. The only thing the renderer decides is *how a type of
-furniture looks* (for example, how to draw a sofa), keyed by furniture `type`.
-
-## What Phase 2 implements
-
-- A data-driven five-room house with walls, door openings, and furniture.
-- OpenGL drawing of floors (a different color per room, with a subtle
-  checkered pattern), walls with light rims, door gaps with posts, placeholder
-  furniture from rectangles and circles, room names, and the exit mat.
-- Tile-map queries for later systems to reuse.
-- Tests of the map data.
-
-## What Phase 3 adds
-
-- A thief that spawns on the map's `player_start` marker and moves with
-  WASD / arrow keys, smoothly and independent of frame rate (speed is
-  128 px/s, 4 tiles per second, scaled by `delta_time`).
-- Diagonal movement normalized to the same speed as straight movement.
-- Collision with walls and solid furniture using the real `TileMap`, based on
-  the player's actual 20 x 20 px box (not just its center tile). Movement is
-  resolved one axis at a time so the player slides along obstacles, and long
-  moves are split into small steps so nothing can be tunneled through.
-- A simple top-down thief drawn with OpenGL circles, on top of the map. The map
-  itself is still one pre-recorded display list; only the thief is redrawn
-  each frame.
-- 78 new tests (152 in total at the end of Phase 3), none needing a window.
-
-## What Phase 4 adds
-
-- Three guards with unique IDs, their own collision boxes, speeds, facing,
-  waypoint routes, vision range and angle, and a detection state.
-- Waypoint patrols that are smooth, frame-rate independent, turn toward the
-  walking direction, wait at stops, and respect walls and solid furniture.
-  Invalid routes are detected and reported; those guards stay still.
-- A real field of view: grid ray casting against the map, a flashlight polygon
-  clipped by walls and solid furniture, and detection that uses the thief's
-  whole collision box and line of sight.
-- Drawn guards (uniform, cap, badge, flashlight), translucent beams that fade
-  with distance, and red alert markers on the guard and the thief.
-- The map is now drawn in two display lists, **ground** and **foreground**
-  (walls and solid furniture), so beams can be placed between them and never
-  appear to shine through an obstacle. `draw_map()` still draws the whole map
-  exactly as before.
-- 104 new tests (256 in total), none needing a window.
-
-## What is NOT implemented yet
-
-No chasing, searching, alarms or game over, no loot, no hiding mechanic, no
-pathfinding, no camera, no Chico, no sprites or images, and only this one
-level. Guards only patrol and watch; the exit mat is drawn but does nothing.
-
-## Project layout
-
-```
-sneaky_heist/
-├── main.py
-├── requirements.txt
-├── pytest.ini
-├── .gitignore
-├── README.md
-├── game/
-│   ├── settings.py
-│   ├── game.py
-│   ├── player.py
-│   ├── guard.py
-│   ├── vision.py
-│   ├── collision.py
-│   ├── input.py
-│   ├── world/
-│   │   ├── tilemap.py
-│   │   ├── house_layout.py
-│   │   └── guard_layout.py
-│   └── render/
-│       └── renderer.py
-├── assets/              # art and sound (empty for now)
-└── tests/
-    ├── test_smoke.py
-    ├── test_tilemap.py
-    ├── test_house_layout.py
-    ├── test_player.py
-    ├── test_collision.py
-    ├── test_input.py
-    ├── test_vision.py
-    ├── test_guard.py
-    └── test_security.py
-```
-
-## Notes on testing
-
-The code was developed and checked on Linux (Python 3.12) using a virtual
-display with software OpenGL. Phase 1 was reported working on Windows by the
-developer; Phases 2 to 4 have **not** been run on Windows or on a real GPU by
-the author of this code, so please report any problems. On Linux, Phases 3 and
-4 were checked by pressing real keys against the running window. Known
-limitations of Phase 4: the beam's edge is accurate to the spacing between
-its rays (about 1.5 degrees) near corners, and routes are straight lines
-between waypoints because there is no pathfinding yet.
+**`tests/`**
+- Automated tests for every part of the game. They run without opening a window,
+  a microphone or the internet.
