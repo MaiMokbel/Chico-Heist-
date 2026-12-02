@@ -1,0 +1,103 @@
+"""The start menu and the settings screen (Phase 12). Pure logic, no drawing.
+
+A Menu is a column of buttons with one selected. Game moves the selection
+(Up/Down, W/S, mouse hover) and asks which button was chosen (Enter, click).
+The renderer draws the buttons at exactly the rectangles button_rects() gives,
+so a mouse click and the picture always agree.
+
+    menu = Menu(MAIN_ITEMS)
+    menu.move(1)                     # down: "settings" is selected
+    menu.item_at((640, 400), 1280)   # the item under the mouse, or None
+
+Settings only last until the game is closed (nothing is saved to a file).
+"""
+
+from dataclasses import dataclass
+
+from game import settings
+from game.difficulty import next_difficulty
+
+ITEM_START = "start"
+ITEM_SETTINGS = "settings"
+ITEM_QUIT = "quit"
+ITEM_DIFFICULTY = "difficulty"
+ITEM_VOICE = "voice"
+ITEM_SOUND = "sound"                 # Phase 13
+ITEM_BACK = "back"
+
+MAIN_ITEMS = (ITEM_START, ITEM_SETTINGS, ITEM_QUIT)
+SETTINGS_ITEMS = (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_BACK)
+
+BUTTON_WIDTH = 380
+BUTTON_HEIGHT = 56
+BUTTON_GAP = 18
+BUTTONS_TOP = 300                    # screen y of the first button
+
+
+@dataclass
+class Options:
+    """The player's choices on the settings screen."""
+
+    difficulty: str = settings.DEFAULT_DIFFICULTY
+    voice_on: bool = True
+    sound_on: bool = True            # Phase 13: sound effects
+
+
+class Menu:
+    def __init__(self, items):
+        self.items = tuple(items)
+        self.selected = 0
+
+    @property
+    def current(self):
+        return self.items[self.selected]
+
+    def move(self, step):
+        """Up (-1) or down (+1), wrapping around."""
+        self.selected = (self.selected + step) % len(self.items)
+
+    def button_rects(self, screen_width):
+        """(x, y, width, height) of every button, top to bottom, in screen pixels."""
+        x = (screen_width - BUTTON_WIDTH) / 2
+        return [(x, BUTTONS_TOP + index * (BUTTON_HEIGHT + BUTTON_GAP), BUTTON_WIDTH, BUTTON_HEIGHT)
+                for index in range(len(self.items))]
+
+    def item_at(self, pos, screen_width):
+        """The item whose button contains the screen point `pos`, or None."""
+        for item, (x, y, width, height) in zip(self.items, self.button_rects(screen_width)):
+            if x <= pos[0] < x + width and y <= pos[1] < y + height:
+                return item
+        return None
+
+    def hover(self, pos, screen_width):
+        """Select the button under the mouse (if any). Returns that item or None."""
+        item = self.item_at(pos, screen_width)
+        if item is not None:
+            self.selected = self.items.index(item)
+        return item
+
+
+def label(item, options):
+    """The text on a button."""
+    if item == ITEM_DIFFICULTY:
+        return f"Difficulty: < {options.difficulty.capitalize()} >"
+    if item == ITEM_VOICE:
+        return f"Voice: {'On' if options.voice_on else 'Off'}"
+    if item == ITEM_SOUND:
+        return f"Sound: {'On' if options.sound_on else 'Off'}"
+    return item.capitalize()
+
+
+def change_option(item, options, step=1):
+    """Change a settings value (Enter / click = +1, Left = -1, Right = +1).
+    Returns True if something changed."""
+    if item == ITEM_DIFFICULTY:
+        options.difficulty = next_difficulty(options.difficulty, step)
+        return True
+    if item == ITEM_VOICE:
+        options.voice_on = not options.voice_on
+        return True
+    if item == ITEM_SOUND:
+        options.sound_on = not options.sound_on
+        return True
+    return False

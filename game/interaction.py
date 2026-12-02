@@ -241,8 +241,9 @@ def update_world(tilemap, player, guards, mission, feedback, delta_time,
 
     # The player moves first, so each guard looks at the player's new position.
     for guard in guards:
-        guard.update(delta_time, tilemap)
-        guard.look_for(player, tilemap, delta_time)
+        guard.update(delta_time, tilemap)             # legs
+        guard.look_for(player, tilemap, delta_time)   # eyes
+        guard.react(player, tilemap, delta_time)      # brain: chase / search (Phase 9)
 
     if catching_guard(guards, player) is not None:   # seen AND touched: game over
         mission.mark_caught()
@@ -271,9 +272,18 @@ class HudState:
     message_kind: str
     complete: bool
     caught: bool = False     # a guard caught the thief (game over)
+    level_number: int = 1    # Phase 11: "Level 2/3 - The Townhouse" on the HUD
+    level_count: int = 1
+    level_name: str = ""
+
+    @property
+    def final_level(self):
+        """True on the last level: completing it wins the game."""
+        return self.level_number >= self.level_count
 
 
-def build_hud(mission, player, guards, interaction, feedback):
+def build_hud(mission, player, guards, interaction, feedback, level_number=1, level_count=1,
+              level_name=""):
     spotted = any(guard.is_spotting for guard in guards)
     return HudState(
         loot_value=mission.collected_value,
@@ -289,4 +299,7 @@ def build_hud(mission, player, guards, interaction, feedback):
         message_kind=feedback.message_kind,
         complete=mission.is_complete,
         caught=mission.is_caught,
+        level_number=level_number,
+        level_count=level_count,
+        level_name=level_name,
     )

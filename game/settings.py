@@ -98,8 +98,8 @@ GUARD_SIZE = 22                          # collision box, pixels (a bit bigger t
 GUARD_SPEED = 80                         # pixels per second (2.5 tiles per second)
 GUARD_TURN_SPEED = 4.0                   # radians per second (about 230 degrees)
 GUARD_WAIT_TIME = 1.0                    # seconds to pause at a waypoint
-GUARD_VISION_RANGE = 7 * TILE_SIZE       # how far the flashlight reaches, pixels
-GUARD_VISION_ANGLE = 70                  # full width of the flashlight cone, DEGREES
+GUARD_VISION_RANGE = 5 * TILE_SIZE       # was 7 * TILE_SIZE
+GUARD_VISION_ANGLE = 60                  # was 70
 VISION_RAY_COUNT = 48                    # rays used to draw/clip one cone
 ALERT_HOLD_TIME = 1.0                    # seconds a guard stays "spotted" after losing sight
 # Catching (Phase 7): a guard catches the thief when it SEES the thief right now and the two
@@ -196,6 +196,7 @@ AUTOPILOT_SAFE_TIME = 1.5         # seconds without any threat before Chico leav
 AUTOPILOT_MAX_HIDE_TIME = 20.0    # never wait in hiding longer than this; then carry on
 AUTOPILOT_LIE_LOW_TIME = 2.5      # seconds out of sight (not hidden) before trying another escape
 AUTOPILOT_REFUGE_MAX_COST = 16    # walking cost (tiles) a hiding spot may be away to count as a refuge
+AUTOPILOT_REFUGE_FAR_COST = 32    # Phase 10: a spot out of the guards' view may be this far if no near one is
 AUTOPILOT_FLEE_RADIUS = 6         # tiles around the thief searched for an unseen spot to slip into
 AUTOPILOT_MAX_EVADES = 6          # evasions in a row with no progress before Chico gives up the objective
 AUTOPILOT_MAX_FAILURES = 6        # failed steps in a row (blocked, stuck, refused) before giving up
@@ -218,16 +219,22 @@ VOICE_MAX_UTTERANCE_SECONDS = 8.0  # an utterance is cut off after this long
 VOICE_COMMAND_TIMEOUT = 5.0        # after a lone "Chico", how long to wait for the command
 # Words Whisper may be steered toward. "Chico" is deliberately NOT here: putting it in the
 # hint made Whisper hear "Chico" in near misses like "Tico" and "cheek, oh" (Stage 0 tests).
-VOICE_WHISPER_HINT = ("heist, explore, escape, advice, stop, resume, kitchen, living room, "
-                      "bedroom, office, hallway, hiding spot, loot.")
+# Phase 11: lists the room names of all three levels. Tested on all the player's recordings
+# before adopting it: 31/34 wake phrases (was 30/34), 2/24 false alarms (unchanged), 0 in free talk.
+VOICE_WHISPER_HINT = ("heist, explore, escape, advice, stop, resume, hiding spot, loot, kitchen, "
+                      "living room, bedroom, office, hallway, entrance, library, studio, master bedroom, "
+                      "garage, dining room, laundry, foyer, kitchenette, gallery, master suite, study, "
+                      "lounge, guest room, wine cellar, bathroom, lobby.")
 # The "she could ..." safeguard: Whisper often writes "Chico" as "she could"/"she cool", so
 # such a match only counts when the rest of the phrase contains one of these game words.
 VOICE_GAME_WORDS = (
     "hide", "hiding", "explore", "escape", "exit", "stop", "resume", "continue", "advice",
     "heist", "loot", "collect", "gold", "cash", "gem", "watch", "money", "dollars", "guard",
-    "guards", "kitchen", "living room", "bedroom", "office", "hallway", "entrance",
+    "guards",
     # How Whisper wrote "advice" and "loot" in the player's recordings (candidate (b)):
     "advise", "lot",
+    # Room names are NOT listed here: voice_wake.GAME_WORDS adds every level's room names
+    # from the level data (Phase 11).
 )
 # When does a phrase end? A simple loudness check (Vosk's own end-of-utterance signal
 # cut phrases off right after "Chico" in the Stage 1 tests on the player's recordings).
@@ -242,3 +249,46 @@ VOICE_MIN_SPEECH_RMS = 150         # ... and never quieter than this (16-bit sam
 PLAN_MAX_STEPS = 6                 # longer plans are cut off (and the rest reported as skipped)
 PLAN_MAX_WAIT_SECONDS = 30         # the longest single wait() step
 PLAN_MAX_COUNT = 20                # the most items one collect_loot step may ask for
+
+# --- Guard chase (Phase 9) ----------------------------------------------------------------
+# A guard that SEES the thief chases them: PATROL -> CHASE -> SEARCH -> RETURN -> PATROL.
+# Only guards whose GuardConfig has chases=True do this (the three house guards).
+GUARD_CHASE_SPEED = 100            # px/s while chasing: above patrol (70-90), below the thief (128); was 112
+GUARD_RETURN_SPEED = 80            # px/s while walking back to the patrol route
+GUARD_REPATH_TIME = 0.4            # seconds between fresh A* paths toward the thief
+GUARD_LOST_SIGHT_TIME = 2.0        # seconds without seeing the thief before it starts searching; was 3.0
+GUARD_SEARCH_TIME = 3.0            # seconds spent looking around at the last-seen spot
+GUARD_SEARCH_SWEEP = 60            # degrees it turns to each side while looking around
+GUARD_WAYPOINT_REACH = 4           # px: close enough to a path point to head for the next one
+GUARD_STUCK_TIME = 0.8             # seconds without getting closer before it re-paths
+GUARD_MAX_REPATHS = 2              # re-paths in a row that may fail before it gives up the move
+
+# --- Pause, hide and resume (Phase 10) ----------------------------------------------------
+# During a plan or objective, a threat PAUSES the current step: Chico hides (or steps out of
+# sight), waits until it is safe, then resumes that same step. See chico_autopilot.py.
+AUTOPILOT_ALERT_TILES = 9          # a chasing or searching guard this close (tiles) is a threat
+AUTOPILOT_CLEAR_TIME = 2.5         # seconds of "safe" in a row before Chico comes out and resumes
+PAUSE_MAX_WAIT = 30.0              # the longest one pause may last before Chico gives up
+PAUSE_MAX_INTERRUPTIONS = 5        # pauses in one plan/objective before Chico gives up
+
+# --- Start menu and difficulty (Phase 12) -------------------------------------------------
+# Difficulty multiplies three guard numbers when the guards are built (see difficulty.py).
+# Normal is 1.0 everywhere, so it is exactly the numbers above. Hard vision stays at 1.1:
+# at 1.15 a level 3 guard spots a thief standing at the start after 4.1 s (unfair start).
+DIFFICULTIES = ("easy", "normal", "hard")
+DEFAULT_DIFFICULTY = "normal"
+DIFFICULTY_MULTIPLIERS = {
+    #          vision range, chase speed, lost-sight time
+    "easy":   {"vision_range": 0.85, "chase_speed": 0.85, "lost_sight_time": 0.75},
+    "normal": {"vision_range": 1.0, "chase_speed": 1.0, "lost_sight_time": 1.0},
+    "hard":   {"vision_range": 1.1, "chase_speed": 1.12, "lost_sight_time": 1.5},  # 112 px/s < thief 128
+}
+COLOR_MENU_BUTTON = (64, 54, 92, 235)        # a menu button
+COLOR_MENU_SELECTED = (246, 204, 84, 245)    # the selected / hovered button (HUD gold)
+COLOR_MENU_SELECTED_TEXT = (40, 30, 50)
+
+# --- Sound effects (Phase 13) -------------------------------------------------------------
+# Every sound is made in code (numpy) at startup; no audio files. See sound.py.
+SOUND_VOLUME = 0.25                # loudest sample of any sound, as a part of full scale (0-1)
+SOUND_SAMPLE_RATE = 22050          # Hz, used only if the mixer is not open yet
+SOUND_SPOT_COOLDOWN = 2.0          # seconds: at most one "spotted" sting this often

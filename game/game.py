@@ -16,18 +16,49 @@ from game.autowalk import (
 )
 from game.chat_ui import SPEAKER_SYSTEM, ChatBox
 from game.chico import Chico, World
+from game.difficulty import apply_difficulty
 from game.input import any_movement_key, movement_from_keys
 from game.interaction import FeedbackLog, build_hud, update_world
+from game.levels import (
+    LEVEL_COUNT,
+    get_level,
+    level_number_from_environment,
+    level_requested_by_environment,
+)
+from game.menu import (
+    ITEM_BACK,
+    ITEM_DIFFICULTY,
+    ITEM_QUIT,
+    ITEM_SETTINGS,
+    ITEM_SOUND,
+    ITEM_START,
+    ITEM_VOICE,
+    MAIN_ITEMS,
+    SETTINGS_ITEMS,
+    Menu,
+    Options,
+    change_option,
+    label,
+)
 from game.player import Player
 from game.render.renderer import Renderer
+from game.sound import MENU_MOVE, MENU_SELECT, SoundPlayer, sound_events, take_snapshot
 from game.voice import ACTION_ADVICE, VoiceController
-from game.world.guard_layout import build_guards
-from game.world.house_layout import build_house
-from game.world.loot_layout import build_mission
+
+
+# Phase 12: what the game is showing. Only STATE_PLAYING runs the world, Chico,
+# the chat, voice commands and click-to-walk.
+STATE_MENU = "menu"
+STATE_SETTINGS = "settings"
+STATE_PLAYING = "playing"
 
 
 class Game:
     voice = None                     # VoiceController (Phase 8); None means no voice at all
+    level_number = 1                 # Phase 11: the level being played (1 = the house)
+    state = STATE_PLAYING            # Phase 12: __init__ starts on STATE_MENU
+    options = None                   # Phase 12: Options (difficulty, voice); None = the defaults
+    sounds = None                    # Phase 13: SoundPlayer; None = no sound at all
 
     def __init__(self):
         pygame.init()
@@ -38,11 +69,12 @@ class Game:
             )
             pygame.display.set_caption(settings.WINDOW_TITLE)
             self.renderer = Renderer(settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT)
-            self.tilemap = build_house()
-            self.renderer.load_map(self.tilemap)
+            self.level_number = level_number_from_environment()   # SNEAKY_LEVEL=2 for testing
+            self.tilemap = self.level.build_tilemap()
+            self.renderer.load_map(self.tilemap, self.level.floor_colors)
             self.player = Player.from_tilemap(self.tilemap)
-            self.guards = build_guards(self.tilemap)
-            self.mission = build_mission(self.tilemap)
+            self.guards = apply_difficulty(self.level.build_guards(self.tilemap))
+            self.mission = self.level.build_mission(self.tilemap)
         except Exception:
             pygame.quit()
             raise
@@ -60,13 +92,25 @@ class Game:
                                   self.mission, self.autowalk)
         # Voice (Phase 8): listens on its own thread; models load there, never here.
         self.voice = VoiceController()
+        self.sounds = SoundPlayer()          # Phase 13: made once now; silent if there is no audio
+        self.sounds.start()
         message = self.voice.start()
         if message:
             self.chat.log.add(SPEAKER_SYSTEM, message)
+        # Start menu (Phase 12). A valid SNEAKY_LEVEL skips it and plays that level at once.
+        self.options = Options()
+        self.main_menu = Menu(MAIN_ITEMS)
+        self.settings_menu = Menu(SETTINGS_ITEMS)
+        self.state = STATE_PLAYING if level_requested_by_environment() else STATE_MENU
         self.clock = pygame.time.Clock()
         self.running = True
         self._is_shut_down = False
         self._fps_timer = 0.0
+
+    @property
+    def level(self):
+        """The current Level (its data: map, guards, loot ...)."""
+        return get_level(self.level_number)
 
     @property
     def player_spotted(self):
@@ -90,6 +134,8 @@ class Game:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
+            elif self.state != STATE_PLAYING:
+                self._handle_menu_event(event)                   # menu or settings screen
             elif event.type == pygame.KEYDOWN:
                 if self.chat.is_open:
                     self._handle_chat_key(event)                 # keys belong to the chat now
@@ -98,13 +144,21 @@ class Game:
                 elif event.key == pygame.K_e:
                     self._interact_requested = True
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    self.chat.open_chat()
+                    if self.mission.is_complete and self.level_number < LEVEL_COUNT:
+                        self.start_level(self.level_number + 1)   # level complete: the next one
+                    else:
+                        self.chat.open_chat()
                 elif event.key == pygame.K_h:
                     self.chat.open_advice()                      # pauses the game
                     swallow_h = True
                     self.chico.ask_advice(self._chico_world)
                 elif event.key == pygame.K_v and self.voice is not None:
                     self._show(self.voice.toggle_mute())         # mute / unmute the microphone
+                elif event.key == pygame.K_r and self.mission.is_over:
+                    if self.mission.is_complete and self.level_number == LEVEL_COUNT:
+                        self.start_level(1)                      # won the game: from level 1 again
+                    else:
+                        self.restart_level()                     # caught or escaped: this level again
             elif event.type == pygame.TEXTINPUT:
                 if swallow_h and event.text.lower() == "h":
                     swallow_h = False                            # the H that opened advice mode
@@ -113,12 +167,87 @@ class Game:
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self._click_pos = event.pos
         pressed = pygame.key.get_pressed()
-        if self.chat.accepts_text:   # typing: W must not walk and must not cancel a walk
+        if self.state != STATE_PLAYING:   # on the menu nobody walks
+            self.player.set_direction(0, 0)
+            self._manual_input = False
+        elif self.chat.accepts_text:   # typing: W must not walk and must not cancel a walk
             self.player.set_direction(0, 0)
             self._manual_input = False
         else:
             self.player.set_direction(*movement_from_keys(pressed))
             self._manual_input = any_movement_key(pressed)
+
+    # --- Phase 12: the start menu and settings screen ------------------------------------
+
+    @property
+    def current_menu(self):
+        return self.settings_menu if self.state == STATE_SETTINGS else self.main_menu
+
+    def _handle_menu_event(self, event):
+        """Keys and the mouse on the menu: Up/Down or W/S move, Enter or a click chooses,
+        Left/Right (A/D) change a setting, Esc goes back (and quits from the main menu)."""
+        menu = self.current_menu
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                menu.move(-1)
+                self._play(MENU_MOVE)
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                menu.move(1)
+                self._play(MENU_MOVE)
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self._choose(menu.current)
+            elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                if self.state == STATE_SETTINGS:
+                    step = -1 if event.key in (pygame.K_LEFT, pygame.K_a) else 1
+                    self._change_setting(menu.current, step)
+                    self._play(MENU_MOVE)
+            elif event.key == pygame.K_ESCAPE:
+                if self.state == STATE_SETTINGS:
+                    self.state = STATE_MENU
+                else:
+                    self.running = False
+        elif event.type == pygame.MOUSEMOTION:
+            old = menu.selected
+            menu.hover(event.pos, settings.WINDOW_WIDTH)
+            if menu.selected != old:
+                self._play(MENU_MOVE)                    # only when the highlight really moves
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            item = menu.hover(event.pos, settings.WINDOW_WIDTH)
+            if item is not None:
+                self._choose(item)
+
+    def _choose(self, item):
+        """Enter or a click on a menu button."""
+        self._play(MENU_SELECT)
+        if item == ITEM_START:
+            self.start_level(1)
+            self.state = STATE_PLAYING
+        elif item == ITEM_SETTINGS:
+            self.settings_menu.selected = 0
+            self.state = STATE_SETTINGS
+        elif item == ITEM_QUIT:
+            self.running = False                     # run() then shuts down as usual
+        elif item in (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND):
+            self._change_setting(item, 1)
+        elif item == ITEM_BACK:
+            self.state = STATE_MENU
+
+    def _change_setting(self, item, step):
+        if change_option(item, self.options, step) and item == ITEM_VOICE and self.voice is not None:
+            self.voice.set_voice_on(self.options.voice_on)     # Off = microphone closed (mute)
+        if item == ITEM_SOUND and self.sounds is not None:
+            self.sounds.enabled = self.options.sound_on         # Off = no sounds at all
+
+    def _play(self, name):
+        """Play one sound effect (Phase 13). Never waits; nothing if sound is off or missing."""
+        if self.sounds is not None:
+            self.sounds.play(name)
+
+    def _play_world_sounds(self, before):
+        """Sounds for what this frame changed: loot, hiding, spotted, caught, level done."""
+        if self.sounds is not None:
+            after = take_snapshot(self.mission, self.player, self.guards)
+            self.sounds.play_events(sound_events(before, after, self.level_number == LEVEL_COUNT))
 
     def _handle_chat_key(self, event):
         """A key press while Chico's chat is open. Letters arrive separately as TEXTINPUT."""
@@ -134,6 +263,50 @@ class Game:
                 self.chat.close()                                # Enter on an empty line closes
         elif event.key == pygame.K_BACKSPACE:
             self.chat.backspace()
+
+    def restart_level(self):
+        """Start the level again (R after being caught or escaping). Phase 9.
+
+        Everything that belongs to one play-through is built anew, and everything
+        that pointed at the old objects is replaced: Chico's World and autopilot,
+        the walker, and any Gemini answer or voice command still on its way.
+        The map, the window, the chat log, Gemini and the voice models stay.
+        """
+        self._start_play("New attempt! Good luck.")
+
+    def start_level(self, number):
+        """Load level `number` and start it fresh (Phase 11): a new map, then the same
+        clean start as restart_level (new thief, guards, loot, walker and Chico World)."""
+        self.level_number = number
+        self.tilemap = self.level.build_tilemap()
+        self.renderer.load_map(self.tilemap, self.level.floor_colors)
+        self._start_play(f"Level {number}/{LEVEL_COUNT}: {self.level.name}. Good luck!")
+
+    def _start_play(self, message):
+        """Build everything for one play-through of the current level on self.tilemap."""
+        self.player = Player.from_tilemap(self.tilemap)
+        difficulty = self.options.difficulty if self.options else settings.DEFAULT_DIFFICULTY
+        self.guards = apply_difficulty(self.level.build_guards(self.tilemap), difficulty)
+        self.mission = self.level.build_mission(self.tilemap)
+        self.autowalk = AutoWalker()
+        self.feedback = FeedbackLog()
+        self.interaction = None
+        self._interact_requested = False
+        self._click_pos = None
+        self._chico_world = World(self.tilemap, self.player, self.guards,
+                                  self.mission, self.autowalk)
+        self.chico.start_new_level()                 # new autopilot; a late Gemini reply is ignored
+        if self.chat.paused:
+            self.chat.close()                        # leave advice mode
+        self._show(message)
+        self._drop_voice_commands()                       # commands from before the restart
+
+    def _drop_voice_commands(self):
+        """Throw away waiting voice commands, but still show voice notes (errors)."""
+        if self.voice is not None:
+            _old_commands, messages = self.voice.poll()
+            for message in messages:
+                self.chat.log.add(SPEAKER_SYSTEM, message)
 
     def _show(self, message):
         """A short note in the chat log and on the HUD."""
@@ -162,6 +335,9 @@ class Game:
                            source="voice")
 
     def update(self, delta_time):
+        if self.state != STATE_PLAYING:
+            self._drop_voice_commands()          # on the menu: no world, no Chico, no voice commands
+            return
         self._handle_voice()
         if not self.chat.paused:     # advice mode: the thief and the guards stand still
             # Chico first: his autopilot may start a walk or "press E" this frame.
@@ -179,10 +355,12 @@ class Game:
             )
             if outcome in (CLICK_STARTED, CLICK_ALREADY_THERE):
                 self.chico.release_walk()        # a click replaced Chico's walk: it's the player's now
+            before = take_snapshot(self.mission, self.player, self.guards)      # Phase 13: sounds
             self.interaction = update_world(
                 self.tilemap, self.player, self.guards, self.mission, self.feedback,
                 delta_time, interact_requested=self._interact_requested or chico_presses_e,
             )
+            self._play_world_sounds(before)
         else:
             # Paused: collect Gemini's answers only; the autopilot stands still too.
             self.chico.update(self._chico_world, feedback=self.feedback, paused=True)
@@ -197,6 +375,9 @@ class Game:
             pygame.display.set_caption(f"{settings.WINDOW_TITLE} - {fps:.0f} FPS")
 
     def draw(self):
+        if self.state != STATE_PLAYING:
+            self._draw_menu()
+            return
         self.renderer.begin_frame()
         self.renderer.draw_ground()
         self.renderer.draw_vision_cones(self.guards)
@@ -206,12 +387,28 @@ class Game:
         self.renderer.draw_guards(self.guards)
         self.renderer.draw_player(self.player)
         self.renderer.draw_alerts(self.guards, self.player)
-        hud = build_hud(self.mission, self.player, self.guards,
-                        self.interaction, self.feedback)
+        hud = build_hud(self.mission, self.player, self.guards, self.interaction, self.feedback,
+                        self.level_number, LEVEL_COUNT, self.level.name)
         self.renderer.draw_hud(hud)
         self.renderer.draw_chat(self.chat, thinking=self.chico.busy, online=self.chico.online,
                                 status=self.chico.status,
                                 voice=None if self.voice is None else self.voice.status)
+        pygame.display.flip()
+
+    def _draw_menu(self):
+        """The map, dimmed, behind the menu buttons (Phase 12)."""
+        self.renderer.begin_frame()
+        self.renderer.draw_ground()
+        self.renderer.draw_foreground()
+        menu = self.current_menu
+        if self.state == STATE_SETTINGS:
+            subtitle = "Settings (kept until you close the game)"
+            hint = "Up/Down choose, Enter or Left/Right change, Esc goes back"
+        else:
+            subtitle = "Sneak in, grab the loot, get out - with Chico's help"
+            hint = "Up/Down or W/S and Enter, or use the mouse. Esc quits."
+        self.renderer.draw_menu(menu, [label(item, self.options) for item in menu.items],
+                                "SNEAKY HEIST", subtitle, hint)
         pygame.display.flip()
 
     def shutdown(self):

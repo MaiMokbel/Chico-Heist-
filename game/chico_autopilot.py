@@ -54,6 +54,7 @@ from game.chico_actions import (
     resolve_target,
 )
 from game.chico_context import build_targets, player_tile
+from game.guard import MODE_CHASE, MODE_SEARCH
 from game.interaction import KIND_COLLECT, KIND_EXIT, KIND_HIDE, find_interaction
 from game.pathfinding import PATH_ALREADY_THERE, find_path
 from game.vision import can_see_point, line_of_sight, point_in_cone
@@ -97,6 +98,7 @@ MIN_HIDE_TIME = 3.0     # hide_and_wait stays hidden at least this long
 MAX_E_PRESSES = 3       # E presses for one step before calling it a failure
 RECHECK_TIME = 1.0      # seconds between checks that the chosen refuge is still unseen
 RETRY_TIME = 1.0        # seconds to wait after a failed step before planning again
+GUARD_BLOCKED = "guard_blocked"   # a route exists, but only past a guard: wait, don't skip
 NUDGE_TIME = 0.5        # seconds to step toward loot that is just out of reach after arriving
 
 
@@ -139,6 +141,54 @@ def guard_threatens(guard, tilemap, player):
     fov = math.radians(guard.vision_angle + 2 * settings.AUTOPILOT_DANGER_MARGIN)
     return (point_in_cone(guard.x, guard.y, guard.facing_angle, fov, reach, player.x, player.y)
             and line_of_sight(tilemap, guard.x, guard.y, player.x, player.y))
+
+
+def guard_alerted_near(guard, tilemap, player):
+    """True if this guard is chasing or searching (Phase 9) close to the thief."""
+    if getattr(guard, "mode", None) not in (MODE_CHASE, MODE_SEARCH):
+        return False
+    reach = settings.AUTOPILOT_ALERT_TILES * tilemap.tile_size
+    return math.hypot(guard.x - player.x, guard.y - player.y) <= reach
+
+
+def is_threatened(guards, tilemap, player):
+    """A threat pauses Chico's step: a guard sees the thief or is still alerted, is about to
+    see them, or is chasing/searching nearby. The opposite, held for AUTOPILOT_CLEAR_TIME
+    seconds in a row, is what "safe" means before Chico resumes."""
+    return any(guard_threatens(guard, tilemap, player) or guard_alerted_near(guard, tilemap, player)
+               for guard in guards)
+
+
+def chasers_in_view(guards):
+    """Guards that are chasing the thief AND can see them this frame (Phase 10)."""
+    return [guard for guard in guards
+            if getattr(guard, "mode", None) == MODE_CHASE and guard.sees_target]
+
+
+def chaser_points(guards):
+    """Where chasing/searching guards ARE and where they are HEADING (their last-seen spot)."""
+    points = []
+    for guard in guards:
+        if getattr(guard, "mode", None) in (MODE_CHASE, MODE_SEARCH):
+            points.append((guard.x, guard.y))
+            if getattr(guard, "last_seen", None) is not None:
+                points.append(guard.last_seen)
+    return points
+
+
+def threat_points(guards, tilemap, player):
+    """For each guard that threatens the thief: where it IS and where it is HEADING.
+    Heading = its last-seen spot while chasing/searching, and the waypoints of its patrol
+    route (it walks all of them, so a spot in view of the route will be seen sooner or later)."""
+    points = []
+    for guard in guards:
+        if not (guard_threatens(guard, tilemap, player) or guard_alerted_near(guard, tilemap, player)):
+            continue
+        points.append((guard.x, guard.y))
+        if getattr(guard, "mode", None) in (MODE_CHASE, MODE_SEARCH) and getattr(guard, "last_seen", None):
+            points.append(guard.last_seen)
+        points.extend((x, y) for x, y, *_ in getattr(guard, "route", ()))
+    return points
 
 
 def tile_watched(guards, tilemap, tile):
@@ -223,6 +273,11 @@ class Autopilot:
         self._plan_index = 0
         self._plan_state = {}         # plan: bookkeeping for the current step
         self._plan_skipped = []       # plan: notes on steps that could not be done
+        self._interruptions = 0       # Phase 10: how often a threat paused this plan/objective
+        self._pause_time = 0.0        # Phase 10: seconds the current pause has lasted
+        self._in_pause = False        # Phase 10: True from a threat until "Clear - resuming"
+        self._breaking_los = False    # Phase 10: running out of a chasing guard's sight first
+        self._los_retry = 0.0         # Phase 10: seconds until we may look for a way out of sight again
         self._dt = 0.0
 
     # --- Readouts --------------------------------------------------------------------
@@ -377,8 +432,15 @@ class Autopilot:
 
         self._dt = delta_time
         self._mode_time += delta_time
-        threat = any(guard_threatens(guard, world.tilemap, player) for guard in world.guards)
+        threat = is_threatened(world.guards, world.tilemap, player)
         self._safe_time = 0.0 if threat else self._safe_time + delta_time
+
+        if self.mode in (MODE_EVADE, MODE_HIDE_WAIT, MODE_LIE_LOW) \
+                and self.objective.kind != OBJ_HIDE_AND_WAIT:
+            self._pause_time += delta_time                # how long this pause has lasted
+            if self._pause_time > settings.PAUSE_MAX_WAIT:
+                self.stop(END_GAVE_UP, world, message="Guards stayed too close - giving up.")
+                return False
 
         if self._expect is not None:                      # did last frame's E collect the loot?
             name, count = self._expect
@@ -392,7 +454,12 @@ class Autopilot:
                     return False
 
         if threat and self.mode == MODE_WORK and not player.hidden:
-            self._begin_evade(world, announce=True)
+            same_pause = self._in_pause                   # cover failed: still the same pause
+            if not same_pause:                            # a NEW interruption
+                self._pause(world)                        # remember the step, then hide
+                if not self.active:
+                    return False
+            self._begin_evade(world, announce=True, same_pause=same_pause)
             if not self.active:
                 return False
 
@@ -695,6 +762,8 @@ class Autopilot:
                 self._retry_wait -= self._dt
                 return "walking"
             step = make_step()
+            if step == GUARD_BLOCKED:                         # only a guard is in the way: wait
+                return self._wait_for_guard(state)
             if step is None or not self._walk_to(world, step):
                 self._step = None
                 state["fails"] = state.get("fails", 0) + 1
@@ -712,13 +781,32 @@ class Autopilot:
         return "failed" if state["fails"] >= 3 else "walking"
 
     def _walk_step_to(self, world, name, kind="go_to"):
-        """A Step toward a target name (room, exit, loot, hiding spot), or None if unreachable."""
+        """A Step toward a target name (room, exit, loot, hiding spot), GUARD_BLOCKED if the
+        only routes pass a guard, or None if it can't be reached at all."""
         target = self._targets.get(name)
         if target is None or not target.tiles:
             return None
         goal, _ = self._best_tile(world, target.tiles, player_tile(world.tilemap, world.player),
                                   len(target.tiles))
-        return None if goal is None else Step(kind, name, target.tiles, goal)
+        if goal is None:
+            return GUARD_BLOCKED if self._reachable_ignoring_guards(world, target.tiles) else None
+        return Step(kind, name, target.tiles, goal)
+
+    def _reachable_ignoring_guards(self, world, tiles):
+        """True if A* finds a way to any of these tiles when the guards are left out."""
+        start = player_tile(world.tilemap, world.player)
+        return any(route_cost(world.tilemap, start, tile) is not None
+                   for tile in _nearest_first(tiles, start, settings.AUTOPILOT_CANDIDATES))
+
+    def _wait_for_guard(self, state):
+        """A guard stands in the only way: wait (not a failure), but no longer than PAUSE_MAX_WAIT.
+        Returns 'walking' while waiting, or 'blocked' when it has waited too long."""
+        if not state.get("blocked_note"):
+            state["blocked_note"] = True
+            self.events.append("Waiting for the guard to move...")
+        state["blocked_for"] = state.get("blocked_for", 0.0) + RETRY_TIME
+        self._retry_wait = RETRY_TIME
+        return "blocked" if state["blocked_for"] >= settings.PAUSE_MAX_WAIT else "walking"
 
     def _plan_leave_hiding(self, world, step, state):
         if not world.player.hidden:
@@ -737,6 +825,8 @@ class Autopilot:
             self._next_step()
         elif result == "failed":
             self._skip_step(f"couldn't reach {self._label_of(name)}")
+        elif result == "blocked":
+            self._skip_step(f"going to {self._label_of(name)} (a guard blocked the way too long)")
         return False
 
     def _plan_escape(self, world, step, state):
@@ -755,6 +845,8 @@ class Autopilot:
             state["at_exit"] = True
         elif result == "failed":
             self._skip_step("couldn't reach the exit")
+        elif result == "blocked":
+            self._skip_step("escaping (a guard blocked the way too long)")
         return False
 
     def _scope_names(self, world, scope):
@@ -789,7 +881,12 @@ class Autopilot:
                 loot = None if goal is None else Step("loot", target.name, target.tiles, goal)
             else:
                 loot = self._best_loot(world, self._targets, start, only=names)
-            if loot is None:                                  # nothing in scope can be reached
+            if loot is None:                                  # nothing in scope can be reached ...
+                blocked_only_by_guards = any(
+                    self._reachable_ignoring_guards(world, self._targets[name].tiles)
+                    for name in names if name in self._targets)
+                if blocked_only_by_guards and self._wait_for_guard(state) == "walking":
+                    return False                              # ... right now: wait for the guard
                 self._blacklist |= names
                 return False
             if not self._walk_to(world, loot):
@@ -868,10 +965,38 @@ class Autopilot:
             self._next_step()
         return False
 
-    # --- Danger: evade, hide, wait, resume -----------------------------------------------
+    # --- Danger: pause, hide, wait, resume (Phase 10) ------------------------------------
 
-    def _begin_evade(self, world, announce):
-        self._evades += 1
+    # The parts of a plan step's bookkeeping that only describe the walk in progress.
+    # A pause forgets them (the path is re-planned from wherever Chico is when he
+    # resumes) but keeps the step's progress, e.g. how many items it had collected.
+    WALK_ONLY_KEYS = ("fails", "spot", "at_spot", "at_exit", "presses", "pressed",
+                      "blocked_for", "blocked_note")
+
+    def _pause(self, world):
+        """A threat interrupts the current step. The step is NOT skipped: the plan keeps its
+        place (_plan_index) and the step's progress (_plan_state); only the walk is dropped."""
+        self._interruptions += 1
+        if self._interruptions > settings.PAUSE_MAX_INTERRUPTIONS:
+            self.stop(END_GAVE_UP, world, message="Guards kept coming back - giving up.")
+            return
+        self._pause_time = 0.0
+        self._in_pause = True
+        for key in self.WALK_ONLY_KEYS:
+            self._plan_state.pop(key, None)
+        self._retry_wait = 0.0
+
+    def _spot_has_loot_in_reach(self, world, tile):
+        """True if E at this hiding spot would grab loot instead of hiding (E priority)."""
+        size, reach = world.tilemap.tile_size, settings.INTERACT_RANGE
+        return any(math.hypot((item.x - tile[0]) * size, (item.y - tile[1]) * size) <= reach + size / 2
+                   for item in world.mission.remaining_loot)
+
+    def _begin_evade(self, world, announce, same_pause=False):
+        """Get out of sight. same_pause=True: cover failed during an ongoing pause; that is
+        already limited by PAUSE_MAX_WAIT, so it does not count as another evasion."""
+        if not same_pause:
+            self._evades += 1
         if self._evades > settings.AUTOPILOT_MAX_EVADES:
             self.stop(END_GAVE_UP, world,
                       message="It's too hot in here - I keep getting cornered. You take over!")
@@ -881,15 +1006,35 @@ class Autopilot:
         if world.player.hidden:
             self._set_mode(MODE_HIDE_WAIT)
             return
-        # A plan only steps out of sight; it never hides unless a step says so.
-        plan = self.objective.kind == OBJ_PLAN
-        refuge = self._choose_refuge(world, allow_hiding=not plan)
+        # Chased by a guard that can see him: hiding in its view would fail (hiding is cover,
+        # not invisibility). First break line of sight with the step-out-of-sight search,
+        # then hide (see _evade). No such tile (a dead end): carry on as below.
+        chasers = chasers_in_view(world.guards)
+        if chasers:
+            escape = self._choose_refuge(world, allow_hiding=False, unseen_from=chaser_points(chasers))
+            self._los_retry = RECHECK_TIME                # don't search again every frame (dead ends)
+            if escape is not None and self._walk_to(world, escape):
+                self._set_mode(MODE_EVADE)
+                self._breaking_los = True
+                if announce:
+                    self.events.append("Guard chasing! Breaking line of sight...")
+                return
+        # The nearest safe hiding spot that the threatening guards can't see from where they
+        # are or where they are heading; if there is none, any unwatched one (as before);
+        # if none can be reached, an unseen tile nearby.
+        points = threat_points(world.guards, world.tilemap, world.player)
+        refuge = self._choose_refuge(world, unseen_from=points)       # spot, else unseen tile
+        if refuge is None:                                            # nothing near: a safe spot further away
+            refuge = self._choose_refuge(world, unseen_from=points,
+                                         max_cost=settings.AUTOPILOT_REFUGE_FAR_COST)
+        if refuge is None:
+            refuge = self._choose_refuge(world)                       # as before
         if refuge is not None and self._walk_to(world, refuge):
             self._set_mode(MODE_EVADE)
             self._refuge_picks = 0
             if announce:
-                self.events.append("Flashlight! Stepping out of sight." if plan else
-                                   "Flashlight! Ducking out of sight.")
+                self.events.append("Guard! Hiding..." if refuge.kind == "hide" else
+                                   "Guard! Stepping out of sight...")
             elif self.objective.kind == OBJ_HIDE_AND_WAIT:
                 self.events.append("Finding a hiding spot...")
             return
@@ -898,10 +1043,18 @@ class Autopilot:
         if announce:
             self.events.append("Nowhere to hide - keeping still and hoping!")
 
-    def _choose_refuge(self, world, allow_hiding=True):
+    def _choose_refuge(self, world, allow_hiding=True, unseen_from=(),
+                       max_cost=settings.AUTOPILOT_REFUGE_MAX_COST):
         """The cheapest unwatched hiding spot, else an unseen tile near the thief, else None.
-        allow_hiding=False skips the hiding spots (a plan only steps out of sight)."""
+        Spots with loot in reach are skipped (E would collect instead of hiding).
+        allow_hiding=False skips the hiding spots and only steps out of sight.
+        unseen_from: points (x, y) that must have NO line of sight to the chosen tile."""
         tilemap, guards = world.tilemap, world.guards
+        size = tilemap.tile_size
+
+        def seen(tile):
+            x, y = (tile[0] + 0.5) * size, (tile[1] + 0.5) * size
+            return any(line_of_sight(tilemap, px, py, x, y) for px, py in unseen_from)
         start = player_tile(tilemap, world.player)
         targets = build_targets(tilemap, world.mission)
 
@@ -912,17 +1065,16 @@ class Autopilot:
             if target.kind != "hiding_spot" or not target.tiles:
                 continue
             tile = target.tiles[0]
-            if tile_watched(guards, tilemap, tile):
+            if tile_watched(guards, tilemap, tile) or self._spot_has_loot_in_reach(world, tile)                     or seen(tile):
                 continue
             cost = route_cost(tilemap, start, tile, guards)
-            if cost is None or cost > settings.AUTOPILOT_REFUGE_MAX_COST:
+            if cost is None or cost > max_cost:
                 continue
             if best_cost is None or cost < best_cost:
                 best, best_cost = Step("hide", target.name, target.tiles, tile), cost
         if best is not None:
             return best
 
-        size = tilemap.tile_size
         guard_tiles = [(guard.x / size, guard.y / size) for guard in guards]
         radius = settings.AUTOPILOT_FLEE_RADIUS
         candidates = []
@@ -931,7 +1083,7 @@ class Autopilot:
                 tile = (start[0] + dx, start[1] + dy)
                 if (dx, dy) == (0, 0) or not tilemap.is_walkable(*tile):
                     continue
-                if tile_watched(guards, tilemap, tile):
+                if tile_watched(guards, tilemap, tile) or seen(tile):
                     continue
                 away = min((math.hypot(tile[0] + 0.5 - gx, tile[1] + 0.5 - gy)
                             for gx, gy in guard_tiles), default=radius)
@@ -943,25 +1095,37 @@ class Autopilot:
         return None
 
     def _evade(self, world):
+        # A guard started chasing (in view) while Chico was on his way to cover: hiding in
+        # its view would fail, so break line of sight first. Retried once a second at most.
+        self._los_retry -= self._dt
+        if not self._breaking_los and self._los_retry <= 0 and chasers_in_view(world.guards):
+            self._begin_evade(world, announce=True, same_pause=True)
+            return False
         if world.walker.is_active:
             self._recheck += self._dt
-            if self._recheck >= RECHECK_TIME and self._step is not None:
+            if self._recheck >= RECHECK_TIME and self._step is not None and not self._breaking_los:
                 self._recheck = 0.0
                 if tile_watched(world.guards, world.tilemap, self._step.goal) and self._refuge_picks < 3:
                     self._refuge_picks += 1
-                    refuge = self._choose_refuge(world, allow_hiding=self.objective.kind != OBJ_PLAN)
+                    refuge = self._choose_refuge(world)
                     if refuge is not None:
                         self._walk_to(world, refuge)
             return False
 
         self._walking = False
+        if self._breaking_los:                            # out of the chaser's sight: now hide
+            self._breaking_los = False                    # where it can't see from where it's heading
+            spot = self._choose_refuge(world, unseen_from=chaser_points(world.guards))
+            if spot is not None and spot.kind == "hide" and self._walk_to(world, spot):
+                self.events.append("Guard! Hiding...")
+                return False
         step = self._step
         here = player_tile(world.tilemap, world.player)
         if step is not None and step.kind == "hide" and here in step.tiles:
             if world.player.hidden:
                 self._step = None
                 self._set_mode(MODE_HIDE_WAIT)
-                self.events.append("Hidden. Waiting for the coast to clear...")
+                self.events.append("Waiting...")
                 return False
             interaction = find_interaction(world.player, world.mission, world.tilemap)
             if interaction is not None and interaction.kind in (KIND_HIDE, KIND_COLLECT):
@@ -969,6 +1133,7 @@ class Autopilot:
                     return True
         self._step = None
         self._set_mode(MODE_LIE_LOW)
+        self.events.append("Waiting...")
         return False
 
     def _hide_wait(self, world):
@@ -983,28 +1148,32 @@ class Autopilot:
             self._set_mode(MODE_WORK)
             return self._press_e()
 
-        minimum = MIN_HIDE_TIME if self.objective.kind == OBJ_HIDE_AND_WAIT else 0.0
-        safe = self._safe_time >= settings.AUTOPILOT_SAFE_TIME and self._mode_time >= minimum
-        if safe or self._mode_time >= settings.AUTOPILOT_MAX_HIDE_TIME:
-            if self.objective.kind == OBJ_HIDE_AND_WAIT:
-                self.stop(END_DONE, world, message="Coast is clear! Press E when you want to come out.")
-                return False
-            self.events.append("Coast is clear - back to work." if safe else
-                               "Waited long enough - back to work.")
+        hide_and_wait = self.objective.kind == OBJ_HIDE_AND_WAIT
+        minimum = MIN_HIDE_TIME if hide_and_wait else 0.0
+        safe = self._safe_time >= settings.AUTOPILOT_CLEAR_TIME and self._mode_time >= minimum
+        if hide_and_wait and (safe or self._mode_time >= settings.AUTOPILOT_MAX_HIDE_TIME):
+            self.stop(END_DONE, world, message="Coast is clear! Press E when you want to come out.")
+            return False
+        if safe:                                          # (no "carry on anyway": PAUSE_MAX_WAIT gives up)
+            self.events.append("Clear - resuming...")
+            self._pause_time = 0.0
+            self._in_pause = False
             self._set_mode(MODE_WORK)
-            return self._press_e()                        # leave the hiding spot
+            return self._press_e()                        # leave the hiding spot, resume the step
         return False
 
     def _lie_low(self, world, threat):
-        if self._safe_time >= settings.AUTOPILOT_SAFE_TIME:
+        if self._safe_time >= settings.AUTOPILOT_CLEAR_TIME:
             if self.objective.kind == OBJ_HIDE_AND_WAIT:
                 self.stop(END_DONE, world, message="Couldn't hide, but the coast is clear now.")
                 return False
-            self.events.append("All clear - back to it.")
+            self.events.append("Clear - resuming...")
+            self._pause_time = 0.0
+            self._in_pause = False
             self._set_mode(MODE_WORK)
             return False
         seen_now = any(guard.sees_target for guard in world.guards)
         if threat and (self._mode_time >= settings.AUTOPILOT_LIE_LOW_TIME
                        or (seen_now and self._mode_time >= 0.5)):
-            self._begin_evade(world, announce=True)
+            self._begin_evade(world, announce=True, same_pause=self._in_pause)
         return False

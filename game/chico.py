@@ -109,6 +109,10 @@ hiding, collecting or the exit unless they asked for it. If the thief is hidden
 (game.thief.hidden) and the player says "get out" or "come out", that means
 leave_hiding (unless they clearly mean escaping the house). If part of a request
 cannot be done with the steps below, leave it out and explain it in "skipped".
+Avoiding guards is AUTOMATIC: during every plan, if a guard threatens the thief,
+the game pauses the step, hides, waits until it is safe and then resumes. So
+"without getting caught", "carefully" or "avoid the guards" need NO extra step:
+just give the steps for the rest of the request.
 
 Reply with ONE JSON object and nothing else:
   {"action": "CHAT" | "GIVE_ADVICE" | "PLAN" | "MOVE_TO" | "SET_OBJECTIVE" | "STOP",
@@ -153,10 +157,20 @@ example while hiding), so never promise that it will succeed.
 
 ADVICE_QUESTION = "Chico, what should I do right now?"
 
-HELP_TEXT = ("Quick commands: 'exit', 'hide', 'loot', a room name (kitchen, living room, "
-             "bedroom, office, hallway), 'heist', 'explore', 'explore the <room>', 'escape', "
-             "'hide and wait', 'stop', 'resume'. Press H any time for advice.")
-OFFLINE_REPLY = "My radio's off, so I only understand quick commands right now. " + HELP_TEXT
+_HELP_TEMPLATE = ("Quick commands: 'exit', 'hide', 'loot', a room name ({rooms}), 'heist', "
+                  "'explore', 'explore the <room>', 'escape', 'hide and wait', 'stop', 'resume'. "
+                  "Press H any time for advice.")
+_OFFLINE_START = "My radio's off, so I only understand quick commands right now. "
+HELP_TEXT = _HELP_TEMPLATE.format(rooms="kitchen, living room, bedroom, office, hallway")  # level 1
+OFFLINE_REPLY = _OFFLINE_START + HELP_TEXT
+
+
+def help_text(targets):
+    """The quick-command help with the room names of the CURRENT map (Phase 11).
+    On level 1 this is exactly HELP_TEXT."""
+    rooms = [target.label.removeprefix("the ").split("/")[0].strip().lower()
+             for target in targets.values() if target.kind == "room"]
+    return _HELP_TEMPLATE.format(rooms=", ".join(rooms))
 
 # Words that may come before a quick command: "please take me to the kitchen".
 _LEAD_IN = re.compile(r"^(please )?(chico )?(take me to|go to|move to|walk to|head to|run to|go)? ?(the )?")
@@ -309,7 +323,7 @@ def local_command(text, targets):
     """
     words = " ".join(re.sub(r"[^a-z ]", " ", text.lower()).split())
     if words in ("help", "commands"):
-        return json.dumps({"action": "CHAT", "say": HELP_TEXT})
+        return json.dumps({"action": "CHAT", "say": help_text(targets)})
     if words in ("stop", "stop it", "halt", "cancel"):
         return json.dumps({"action": "STOP", "say": "Hitting the brakes."})
 
@@ -465,7 +479,7 @@ class Chico:
 
         if not self.online:                      # no key: canned answers only
             reply = local_advice(snapshot) if advice else json.dumps(
-                {"action": "CHAT", "say": OFFLINE_REPLY})
+                {"action": "CHAT", "say": _OFFLINE_START + help_text(targets)})
             self._handle_text(reply, take_stamp(world, now), world, manual_input, source)
             return True
 
@@ -563,6 +577,20 @@ class Chico:
         text = "  ".join(self._hud[index][0] for index in sorted(chosen))
         self._hud = []
         feedback.show_message(head + "Chico: " + text, MESSAGE_INFO)
+
+    def start_new_level(self):
+        """The level restarted (Phase 9): forget everything tied to the old one.
+
+        A fresh autopilot (so no old plan or objective runs on), and the pending
+        Gemini question is forgotten, so a reply that arrives later no longer
+        matches and is ignored by _receive() instead of acting on the new level.
+        The chat log and the connection to Gemini stay.
+        """
+        self.autopilot = Autopilot()
+        self._pending = None
+        self._hud = []
+        self._heard = None
+        self._started_action = False
 
     def release_walk(self):
         """The player clicked a destination: they take over and Chico's objective ends."""
