@@ -963,7 +963,7 @@ class Renderer:
                             settings.COLOR_HUD_GOOD, 38)
             self._draw_text(f"You escaped with ${hud.loot_value:,}.", x + 100, y + 100,
                             settings.COLOR_HUD_TEXT, 26)
-            self._draw_text("Press R to play again or ESC to quit", x + 75, y + 145,
+            self._draw_text("Press R to play again or ESC for menu", x + 75, y + 145,
                             settings.COLOR_HUD_TEXT, 20)
 
         if hud.caught:                            # Phase 7: a guard caught the thief
@@ -974,8 +974,8 @@ class Renderer:
             self._draw_text("CAUGHT!", x + 150, y + 38, settings.COLOR_HUD_BAD, 44)
             self._draw_text(f"A guard grabbed you with ${hud.loot_value:,}.", x + 70, y + 100,
                             settings.COLOR_HUD_TEXT, 26)
-            again = ("Press R to retry this level or ESC to quit" if hud.level_count > 1
-                     else "Press R to play again or ESC to quit")
+            again = ("Press R to retry this level or ESC for menu" if hud.level_count > 1
+                     else "Press R to play again or ESC for menu")
             self._draw_centered_text(again, y + 145, settings.COLOR_HUD_TEXT, 20)
 
     @staticmethod
@@ -984,11 +984,11 @@ class Renderer:
         if hud.final_level:
             return ("YOU WIN!", settings.COLOR_HUD_GOOD,
                     [f"All {hud.level_count} levels done - last haul ${hud.loot_value:,}.",
-                     "Press R to play again from level 1 or ESC to quit"])
+                     "Press R to play again from level 1 or ESC for menu"])
         return ("LEVEL COMPLETE!", settings.COLOR_HUD_GOOD,
                 [f"You escaped {hud.level_name} with ${hud.loot_value:,}.",
                  "Press Enter for the next level",
-                 "R replays this level, ESC quits"])
+                 "R replays this level, ESC menu"])
 
     def _draw_end_panel(self, title, title_color, lines):
         _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)

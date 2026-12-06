@@ -28,17 +28,20 @@ from game.levels import (
 from game.menu import (
     ITEM_BACK,
     ITEM_DIFFICULTY,
+    ITEM_LEVELS,
     ITEM_QUIT,
     ITEM_SETTINGS,
     ITEM_SOUND,
     ITEM_START,
     ITEM_VOICE,
+    LEVEL_ITEMS,
     MAIN_ITEMS,
     SETTINGS_ITEMS,
     Menu,
     Options,
     change_option,
     label,
+    level_number,
 )
 from game.player import Player
 from game.render.renderer import Renderer
@@ -50,6 +53,7 @@ from game.voice import ACTION_ADVICE, VoiceController
 # the chat, voice commands and click-to-walk.
 STATE_MENU = "menu"
 STATE_SETTINGS = "settings"
+STATE_LEVELS = "levels"
 STATE_PLAYING = "playing"
 
 
@@ -101,6 +105,7 @@ class Game:
         self.options = Options()
         self.main_menu = Menu(MAIN_ITEMS)
         self.settings_menu = Menu(SETTINGS_ITEMS)
+        self.level_menu = Menu(LEVEL_ITEMS)
         self.state = STATE_PLAYING if level_requested_by_environment() else STATE_MENU
         self.clock = pygame.time.Clock()
         self.running = True
@@ -140,7 +145,8 @@ class Game:
                 if self.chat.is_open:
                     self._handle_chat_key(event)                 # keys belong to the chat now
                 elif event.key == pygame.K_ESCAPE:
-                    self.running = False
+                    self.main_menu.selected = 0
+                    self.state = STATE_MENU                      # back to the main menu
                 elif event.key == pygame.K_e:
                     self._interact_requested = True
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
@@ -181,7 +187,11 @@ class Game:
 
     @property
     def current_menu(self):
-        return self.settings_menu if self.state == STATE_SETTINGS else self.main_menu
+        if self.state == STATE_SETTINGS:
+            return self.settings_menu
+        if self.state == STATE_LEVELS:
+            return self.level_menu
+        return self.main_menu
 
     def _handle_menu_event(self, event):
         """Keys and the mouse on the menu: Up/Down or W/S move, Enter or a click chooses,
@@ -202,7 +212,7 @@ class Game:
                     self._change_setting(menu.current, step)
                     self._play(MENU_MOVE)
             elif event.key == pygame.K_ESCAPE:
-                if self.state == STATE_SETTINGS:
+                if self.state in (STATE_SETTINGS, STATE_LEVELS):
                     self.state = STATE_MENU
                 else:
                     self.running = False
@@ -221,6 +231,12 @@ class Game:
         self._play(MENU_SELECT)
         if item == ITEM_START:
             self.start_level(1)
+            self.state = STATE_PLAYING
+        elif item == ITEM_LEVELS:
+            self.level_menu.selected = 0
+            self.state = STATE_LEVELS
+        elif level_number(item) is not None:
+            self.start_level(level_number(item))
             self.state = STATE_PLAYING
         elif item == ITEM_SETTINGS:
             self.settings_menu.selected = 0
@@ -404,6 +420,9 @@ class Game:
         if self.state == STATE_SETTINGS:
             subtitle = "Settings (kept until you close the game)"
             hint = "Up/Down choose, Enter or Left/Right change, Esc goes back"
+        elif self.state == STATE_LEVELS:
+            subtitle = "Choose a level"
+            hint = "Up/Down and Enter, or use the mouse. Esc goes back"
         else:
             subtitle = "Sneak in, grab the loot, get out - with Chico's help"
             hint = "Up/Down or W/S and Enter, or use the mouse. Esc quits."

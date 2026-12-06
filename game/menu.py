@@ -16,8 +16,10 @@ from dataclasses import dataclass
 
 from game import settings
 from game.difficulty import next_difficulty
+from game.levels import LEVEL_COUNT, get_level
 
 ITEM_START = "start"
+ITEM_LEVELS = "levels"
 ITEM_SETTINGS = "settings"
 ITEM_QUIT = "quit"
 ITEM_DIFFICULTY = "difficulty"
@@ -25,8 +27,10 @@ ITEM_VOICE = "voice"
 ITEM_SOUND = "sound"                 # Phase 13
 ITEM_BACK = "back"
 
-MAIN_ITEMS = (ITEM_START, ITEM_SETTINGS, ITEM_QUIT)
+MAIN_ITEMS = (ITEM_START, ITEM_LEVELS, ITEM_SETTINGS, ITEM_QUIT)
 SETTINGS_ITEMS = (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_BACK)
+LEVEL_PREFIX = "level_"
+LEVEL_ITEMS = tuple(f"{LEVEL_PREFIX}{n}" for n in range(1, LEVEL_COUNT + 1)) + (ITEM_BACK,)
 
 BUTTON_WIDTH = 380
 BUTTON_HEIGHT = 56
@@ -77,8 +81,20 @@ class Menu:
         return item
 
 
+def level_number(item):
+    """The level number of a level-select item ("level_2" -> 2), or None for other items."""
+    if item.startswith(LEVEL_PREFIX) and item[len(LEVEL_PREFIX):].isdigit():
+        return int(item[len(LEVEL_PREFIX):])
+    return None
+
+
 def label(item, options):
     """The text on a button."""
+    number = level_number(item)
+    if number is not None:
+        return f"Level {number}: {get_level(number).name}"
+    if item == ITEM_LEVELS:
+        return "Select Level"
     if item == ITEM_DIFFICULTY:
         return f"Difficulty: < {options.difficulty.capitalize()} >"
     if item == ITEM_VOICE:
