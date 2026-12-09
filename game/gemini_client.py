@@ -139,16 +139,23 @@ def send_request(url, body, headers, timeout):
         return response.read().decode("utf-8")
 
 
-def build_body(system_text, user_text):
-    """The JSON body for generateContent. Asks Gemini to answer in JSON."""
-    return {
+def build_body(system_text, user_text, response_schema=None, temperature=None):
+    """The JSON body for generateContent. Asks Gemini to answer in JSON.
+
+    response_schema / temperature are optional (the level designer uses them). Left
+    out, the body is exactly what Chico has always sent.
+    """
+    body = {
         "systemInstruction": {"parts": [{"text": system_text}]},
         "contents": [{"role": "user", "parts": [{"text": user_text}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "temperature": 0.7,
+            "temperature": 0.7 if temperature is None else temperature,
         },
     }
+    if response_schema is not None:
+        body["generationConfig"]["responseSchema"] = response_schema
+    return body
 
 
 def extract_text(raw):
@@ -170,14 +177,15 @@ def extract_text(raw):
 
 
 def ask_gemini(system_text, user_text, *, api_key, model,
-               timeout=settings.CHICO_TIMEOUT, send=send_request):
+               timeout=settings.CHICO_TIMEOUT, send=send_request,
+               response_schema=None, temperature=None):
     """Send one question to Gemini. Always returns a GeminiResult, never raises."""
     if not api_key:
         return GeminiResult(False, error=ERROR_MISSING_KEY)
 
     url = settings.CHICO_API_URL.format(model=urllib.parse.quote(normalize_model(model), safe=""))
     headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
-    body = json.dumps(build_body(system_text, user_text)).encode("utf-8")
+    body = json.dumps(build_body(system_text, user_text, response_schema, temperature)).encode("utf-8")
 
     try:
         raw = send(url, body, headers, timeout)

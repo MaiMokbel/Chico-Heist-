@@ -23,3 +23,6 @@ models/
 
 # The player's own voice recordings (Phase 8 wake-word tests): private, never committed.
 recordings/
+
+# Levels designed by Gemini ("Generated Level"): saved designs, local only.
+generated_levels/

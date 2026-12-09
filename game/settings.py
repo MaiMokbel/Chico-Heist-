@@ -178,6 +178,11 @@ CHICO_MAX_INPUT_CHARS = 120   # longest message the player can type
 CHICO_MAX_SAY_CHARS = 300     # longer replies from Chico are cut short
 CHICO_LOG_SIZE = 40           # chat messages kept in memory
 
+# --- Generated Level (a level designed by Gemini) ----------------------------------
+LEVEL_GEN_TIMEOUT = 45.0      # seconds per Gemini request (a whole level is a long answer)
+LEVEL_GEN_ATTEMPTS = 3        # tries in total: the first design plus up to 2 fixes
+LEVEL_GEN_TEMPERATURE = 1.0   # more variety than Chico's 0.7
+
 CHAT_PANEL_WIDTH = 470        # px, the chat panel in the bottom-right corner
 CHAT_VISIBLE_LINES = 9        # wrapped text lines shown at once
 CHAT_FONT_SIZE = 20
