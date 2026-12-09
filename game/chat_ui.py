@@ -9,7 +9,7 @@ Modes:
     MODE_CHAT    Enter opened the text box. The game KEEPS RUNNING, but typed
                  letters go into the box (W does not walk, E does not interact).
     MODE_ADVICE  H asked Chico for advice. The game is PAUSED (player and
-                 guards stand still) until H or ESC resumes it.
+                 guards stand still) until ESC resumes it.
 """
 
 import textwrap

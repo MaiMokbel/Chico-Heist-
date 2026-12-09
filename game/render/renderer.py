@@ -1378,7 +1378,7 @@ class Renderer:
         if box.paused:                            # advice mode: the game stands still
             _rect(0, 0, self.width, self.height, settings.COLOR_PAUSE_DIM)
             self._draw_hud_panel(margin, self.height - 50, 330, 34)
-            self._draw_text("PAUSED - press H or ESC to resume", margin + 12, self.height - 41,
+            self._draw_text("PAUSED - press ESC to resume", margin + 12, self.height - 41,
                             settings.COLOR_HUD_GOLD, 20)
 
         line_height = 21

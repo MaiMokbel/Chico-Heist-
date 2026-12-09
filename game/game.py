@@ -368,11 +368,10 @@ class Game:
         return self.camera is not None and self.options is not None and self.options.camera_follow
 
     def _handle_chat_key(self, event):
-        """A key press while Chico's chat is open. Letters arrive separately as TEXTINPUT."""
+        """A key press while Chico's chat is open. Letters arrive separately as TEXTINPUT,
+        so H is just a letter here: only Esc closes the chat (and resumes from advice mode)."""
         if event.key == pygame.K_ESCAPE:
             self.chat.close()                                    # also resumes from advice mode
-        elif event.key == pygame.K_h and self.chat.paused and not self.chat.text:
-            self.chat.close()                                    # H resumes from advice mode
         elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             text = self.chat.take_text()
             if text:
