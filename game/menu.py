@@ -26,16 +26,18 @@ ITEM_QUIT = "quit"
 ITEM_DIFFICULTY = "difficulty"
 ITEM_VOICE = "voice"
 ITEM_SOUND = "sound"                 # Phase 13
+ITEM_DARKNESS = "darkness"           # darkness mode (visual only)
+ITEM_CAMERA = "camera"               # Full map or Follow camera
 ITEM_BACK = "back"
 
 MAIN_ITEMS = (ITEM_START, ITEM_LEVELS, ITEM_GENERATED, ITEM_SETTINGS, ITEM_QUIT)
-SETTINGS_ITEMS = (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_BACK)
+SETTINGS_ITEMS = (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_DARKNESS, ITEM_CAMERA, ITEM_BACK)
 LEVEL_PREFIX = "level_"
 LEVEL_ITEMS = tuple(f"{LEVEL_PREFIX}{n}" for n in range(1, LEVEL_COUNT + 1)) + (ITEM_BACK,)
 
 BUTTON_WIDTH = 380
-BUTTON_HEIGHT = 52
-BUTTON_GAP = 12                      # 5 buttons end at y 608, above the hint at WINDOW_HEIGHT - 70
+BUTTON_HEIGHT = 46
+BUTTON_GAP = 10                      # 6 buttons end at y 626, above the hint at WINDOW_HEIGHT - 70
 BUTTONS_TOP = 300                    # screen y of the first button
 
 
@@ -46,6 +48,9 @@ class Options:
     difficulty: str = settings.DEFAULT_DIFFICULTY
     voice_on: bool = True
     sound_on: bool = True            # Phase 13: sound effects
+    darkness_on: bool = False        # darkness mode: lit only by flashlights, glows and lamps
+    darkness_supported: bool = True  # False if the graphics card has no alpha channel for it
+    camera_follow: bool = False      # False = the whole map (as always), True = Follow camera
 
 
 class Menu:
@@ -104,6 +109,12 @@ def label(item, options):
         return f"Voice: {'On' if options.voice_on else 'Off'}"
     if item == ITEM_SOUND:
         return f"Sound: {'On' if options.sound_on else 'Off'}"
+    if item == ITEM_CAMERA:
+        return f"Camera: {'Follow' if options.camera_follow else 'Full map'}"
+    if item == ITEM_DARKNESS:
+        if not options.darkness_supported:
+            return "Darkness: not supported"
+        return f"Darkness: {'On' if options.darkness_on else 'Off'}"
     return item.capitalize()
 
 
@@ -118,5 +129,11 @@ def change_option(item, options, step=1):
         return True
     if item == ITEM_SOUND:
         options.sound_on = not options.sound_on
+        return True
+    if item == ITEM_DARKNESS and options.darkness_supported:
+        options.darkness_on = not options.darkness_on
+        return True
+    if item == ITEM_CAMERA:
+        options.camera_follow = not options.camera_follow
         return True
     return False

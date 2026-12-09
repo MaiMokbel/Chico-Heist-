@@ -299,3 +299,39 @@ COLOR_MENU_SELECTED_TEXT = (40, 30, 50)
 SOUND_VOLUME = 0.25                # loudest sample of any sound, as a part of full scale (0-1)
 SOUND_SAMPLE_RATE = 22050          # Hz, used only if the mixer is not open yet
 SOUND_SPOT_COOLDOWN = 2.0          # seconds: at most one "spotted" sting this often
+
+# --- Darkness mode (optional, Settings; visual only: guards see exactly as before) ---------
+# The world is darkened by a light mask in the framebuffer's alpha channel (renderer.py).
+DARKNESS_ALPHA = 0.88                    # how dark unlit places are (0 = normal, 1 = black)
+THIEF_LIGHT_RADIUS = 2.5 * TILE_SIZE     # glow around the thief, so they always see themselves
+GUARD_GLOW_RADIUS = 1.2 * TILE_SIZE      # small glow around each guard (on top of the flashlight)
+LAMP_LIGHT_RADIUS = 3 * TILE_SIZE        # warm glow of a lamp
+LAMP_FURNITURE_TYPES = ("desk", "tv_stand", "stove")   # a lamp stands on each of these
+LIGHT_RAY_COUNT = 48                     # rays for the thief's glow and each lamp (more = rounder)
+GUARD_GLOW_RAY_COUNT = 24                # rays for a guard's small glow
+COLOR_LAMP = (255, 190, 110)             # warm tint added in a lamp's glow ...
+LAMP_TINT_ALPHA = 46                     # ... this strong at the lamp (0-255), fading to 0
+DARK_GLINT_ALPHA = 120                   # exit and loot outlines drawn over the dark (0-255)
+
+# --- Follow camera (optional, Settings: "Camera: Full map / Follow") ----------------------
+CAMERA_DEFAULT_ZOOM = 1.8         # how close Follow starts (1.0 = the whole map, as Full map)
+CAMERA_MIN_ZOOM = 1.0
+CAMERA_MAX_ZOOM = 2.5
+CAMERA_ZOOM_STEP = 0.1            # per mouse-wheel notch or +/- key press
+CAMERA_FOLLOW_SPEED = 6.0         # how fast the view glides after the thief (higher = snappier)
+CAMERA_SHAKE_MAX_PIXELS = 24      # screen pixels of shake at full trauma
+CAMERA_SHAKE_DECAY = 1.2          # trauma lost per second (slower fade = longer shake)
+CAMERA_TRAUMA_SPOTTED = 0.7       # a clear shake when a guard starts to see the thief ...
+CAMERA_TRAUMA_CAUGHT = 1.0        # ... and a strong one when the thief is caught      # ... and a big one when the thief is caught
+
+# --- Minimap (top-right, only with "Camera: Follow"; M shows/hides it) --------------------
+MINIMAP_WIDTH = 260                     # px; the height follows the map's shape (143 px for 40x22)
+MINIMAP_MARGIN = 16                     # px from the right edge (the HUD panels use 16 too)
+MINIMAP_TOP = 74                        # px from the top: below the "HIDING" panel and the message banner
+MINIMAP_PADDING = 6                     # px of dark panel around the map picture
+MINIMAP_DOT_RADIUS = 3                  # px (on screen) of a loot dot
+MINIMAP_ACTOR_RADIUS = 4                # px of a guard or thief dot
+COLOR_MINIMAP_GUARD = (232, 92, 84)     # a guard on the minimap (COLOR_ALERT, bigger, when spotting)
+COLOR_MINIMAP_THIEF = (120, 232, 255)   # the thief: bright, with a dark outline
+COLOR_MINIMAP_OUTLINE = (20, 18, 30)    # the outline around the thief dot
+COLOR_MINIMAP_VIEW = (255, 255, 255, 230)   # the rectangle the main camera sees

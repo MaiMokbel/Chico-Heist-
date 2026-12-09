@@ -14,6 +14,7 @@ from game.autowalk import (
     screen_to_map,
     update_autowalk,
 )
+from game.camera import Camera
 from game.chat_ui import SPEAKER_SYSTEM, ChatBox
 from game.chico import Chico, World
 from game.difficulty import apply_difficulty
@@ -27,6 +28,8 @@ from game.levels import (
 )
 from game.menu import (
     ITEM_BACK,
+    ITEM_CAMERA,
+    ITEM_DARKNESS,
     ITEM_DIFFICULTY,
     ITEM_GENERATED,
     ITEM_LEVELS,
@@ -46,7 +49,15 @@ from game.menu import (
 )
 from game.player import Player
 from game.render.renderer import Renderer
-from game.sound import MENU_MOVE, MENU_SELECT, SoundPlayer, sound_events, take_snapshot
+from game.sound import (
+    CAUGHT,
+    MENU_MOVE,
+    MENU_SELECT,
+    SPOTTED,
+    SoundPlayer,
+    sound_events,
+    take_snapshot,
+)
 from game.voice import ACTION_ADVICE, VoiceController
 from game.world.generated_level import GENERATED_LEVEL_NUMBER
 from game.world.level_designer import LevelGenerator
@@ -58,6 +69,9 @@ STATE_MENU = "menu"
 STATE_SETTINGS = "settings"
 STATE_LEVELS = "levels"
 STATE_GENERATING = "generating"      # waiting for Gemini to design a level
+
+ZOOM_IN_KEYS = (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS)   # '=' is '+' without Shift
+ZOOM_OUT_KEYS = (pygame.K_MINUS, pygame.K_KP_MINUS)
 STATE_PLAYING = "playing"
 
 
@@ -71,14 +85,25 @@ class Game:
     generated_level = None           # the Level it made, played as level GENERATED_LEVEL_NUMBER
     menu_message = None              # a note under the main menu's subtitle ...
     menu_message_left = 0.0          # ... for this many more seconds
+    camera = None                    # the Follow camera (only used when Settings say Follow)
+    minimap_visible = True           # the minimap (Follow only); M shows/hides it
 
     def __init__(self):
         pygame.init()
         try:
-            pygame.display.set_mode(
-                (settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT),
-                pygame.OPENGL | pygame.DOUBLEBUF,
-            )
+            # Darkness mode keeps its light mask in the alpha channel, so ask for 8 alpha bits.
+            pygame.display.gl_set_attribute(pygame.GL_ALPHA_SIZE, 8)
+            try:
+                pygame.display.set_mode(
+                    (settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT),
+                    pygame.OPENGL | pygame.DOUBLEBUF,
+                )
+            except pygame.error:                 # no window with alpha here: the usual one
+                pygame.display.gl_set_attribute(pygame.GL_ALPHA_SIZE, 0)
+                pygame.display.set_mode(
+                    (settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT),
+                    pygame.OPENGL | pygame.DOUBLEBUF,
+                )
             pygame.display.set_caption(settings.WINDOW_TITLE)
             self.renderer = Renderer(settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT)
             self.level_number = level_number_from_environment()   # SNEAKY_LEVEL=2 for testing
@@ -87,6 +112,9 @@ class Game:
             self.player = Player.from_tilemap(self.tilemap)
             self.guards = apply_difficulty(self.level.build_guards(self.tilemap))
             self.mission = self.level.build_mission(self.tilemap)
+            self.camera = Camera(settings.WINDOW_WIDTH, settings.WINDOW_HEIGHT,
+                                 self.tilemap.pixel_width, self.tilemap.pixel_height)
+            self.camera.snap_to(self.player.x, self.player.y)
         except Exception:
             pygame.quit()
             raise
@@ -111,7 +139,7 @@ class Game:
         if message:
             self.chat.log.add(SPEAKER_SYSTEM, message)
         # Start menu (Phase 12). A valid SNEAKY_LEVEL skips it and plays that level at once.
-        self.options = Options()
+        self.options = Options(darkness_supported=self.renderer.darkness_supported)
         self.main_menu = Menu(MAIN_ITEMS)
         self.settings_menu = Menu(SETTINGS_ITEMS)
         self.level_menu = Menu(LEVEL_ITEMS)
@@ -162,6 +190,10 @@ class Game:
                     self.state = STATE_MENU                      # back to the main menu
                 elif event.key == pygame.K_e:
                     self._interact_requested = True
+                elif event.key == pygame.K_m:
+                    self.minimap_visible = not self.minimap_visible  # the chat is closed here
+                elif event.key in ZOOM_IN_KEYS + ZOOM_OUT_KEYS and self._camera_follows():
+                    self.camera.change_zoom(1 if event.key in ZOOM_IN_KEYS else -1)
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     if self.mission.is_complete and self.level_number < LEVEL_COUNT:
                         self.start_level(self.level_number + 1)   # level complete: the next one
@@ -188,6 +220,9 @@ class Game:
                     self.chat.add_text(event.text)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self._click_pos = event.pos
+            elif (event.type == pygame.MOUSEWHEEL and self._camera_follows()
+                  and not self.chat.accepts_text):
+                self.camera.change_zoom(event.y)                 # wheel up = zoom in
         pressed = pygame.key.get_pressed()
         if self.state != STATE_PLAYING:   # on the menu nobody walks
             self.player.set_direction(0, 0)
@@ -261,7 +296,7 @@ class Game:
             self.state = STATE_SETTINGS
         elif item == ITEM_QUIT:
             self.running = False                     # run() then shuts down as usual
-        elif item in (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND):
+        elif item in (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_DARKNESS, ITEM_CAMERA):
             self._change_setting(item, 1)
         elif item == ITEM_BACK:
             self.state = STATE_MENU
@@ -303,6 +338,10 @@ class Game:
             self.voice.set_voice_on(self.options.voice_on)     # Off = microphone closed (mute)
         if item == ITEM_SOUND and self.sounds is not None:
             self.sounds.enabled = self.options.sound_on         # Off = no sounds at all
+        if item == ITEM_DARKNESS:
+            self.renderer.set_darkness(self.options.darkness_on)   # kept for every level
+        if item == ITEM_CAMERA and self.camera is not None:
+            self.camera.snap_to(self.player.x, self.player.y)      # back in play: start on the thief
 
     def _play(self, name):
         """Play one sound effect (Phase 13). Never waits; nothing if sound is off or missing."""
@@ -310,10 +349,23 @@ class Game:
             self.sounds.play(name)
 
     def _play_world_sounds(self, before):
-        """Sounds for what this frame changed: loot, hiding, spotted, caught, level done."""
+        """Sounds for what this frame changed: loot, hiding, spotted, caught, level done.
+        The Follow camera shakes on the same "spotted" and "caught" changes."""
+        if self.sounds is None and not self._camera_follows():
+            return
+        after = take_snapshot(self.mission, self.player, self.guards)
+        events = sound_events(before, after, self.level_number == LEVEL_COUNT)
         if self.sounds is not None:
-            after = take_snapshot(self.mission, self.player, self.guards)
-            self.sounds.play_events(sound_events(before, after, self.level_number == LEVEL_COUNT))
+            self.sounds.play_events(events)
+        if self._camera_follows():
+            if SPOTTED in events:
+                self.camera.add_trauma(settings.CAMERA_TRAUMA_SPOTTED)
+            if CAUGHT in events:
+                self.camera.add_trauma(settings.CAMERA_TRAUMA_CAUGHT)
+
+    def _camera_follows(self):
+        """True when Settings say Follow (the camera then zooms in on the thief)."""
+        return self.camera is not None and self.options is not None and self.options.camera_follow
 
     def _handle_chat_key(self, event):
         """A key press while Chico's chat is open. Letters arrive separately as TEXTINPUT."""
@@ -355,6 +407,9 @@ class Game:
         difficulty = self.options.difficulty if self.options else settings.DEFAULT_DIFFICULTY
         self.guards = apply_difficulty(self.level.build_guards(self.tilemap), difficulty)
         self.mission = self.level.build_mission(self.tilemap)
+        if self.camera is not None:                  # start on the thief: never swoop across the map
+            self.camera.set_map_size(self.tilemap.pixel_width, self.tilemap.pixel_height)
+            self.camera.snap_to(self.player.x, self.player.y)
         self.autowalk = AutoWalker()
         self.feedback = FeedbackLog()
         self.interaction = None
@@ -418,7 +473,9 @@ class Game:
                 self._chico_world, manual_input=self._manual_input,
                 feedback=self.feedback, delta_time=delta_time)
             click_map_pos = None
-            if self._click_pos is not None:
+            if self._click_pos is not None and self._camera_follows():
+                click_map_pos = self.camera.screen_to_map(*self._click_pos)   # zoomed view
+            elif self._click_pos is not None:
                 click_map_pos = screen_to_map(self._click_pos, self.renderer.map_offset)
             outcome = update_autowalk(
                 self.autowalk, self.tilemap, self.player, self.mission, delta_time,
@@ -438,6 +495,9 @@ class Game:
             self.chico.update(self._chico_world, feedback=self.feedback, paused=True)
         if self.chico.take_started_action():
             self.chat.continue_in_chat()         # Chico took over: unpause, keep the chat open
+        if self._camera_follows():                       # glide after the thief, fade the shake
+            self.camera.set_target(self.player.x, self.player.y)
+            self.camera.update(delta_time)
         if self.mission.is_caught and self.autowalk.is_active:
             self.autowalk.cancel("caught")       # game over: no route left on screen
         self._fps_timer += delta_time
@@ -447,6 +507,9 @@ class Game:
             pygame.display.set_caption(f"{settings.WINDOW_TITLE} - {fps:.0f} FPS")
 
     def draw(self):
+        # Menus and the generating screen always show the whole map.
+        follow = self.state == STATE_PLAYING and self._camera_follows()
+        self.renderer.set_camera(self.camera if follow else None)
         if self.state == STATE_GENERATING:
             self._draw_generating()
             return
@@ -462,6 +525,9 @@ class Game:
         self.renderer.draw_guards(self.guards)
         self.renderer.draw_player(self.player)
         self.renderer.draw_alerts(self.guards, self.player)
+        self.renderer.draw_darkness(self.guards, self.player, self.mission)   # before the HUD
+        if self._camera_follows() and self.minimap_visible:      # after darkness: never dark
+            self.renderer.draw_minimap(self.guards, self.player, self.mission, self.camera)
         hud = build_hud(self.mission, self.player, self.guards, self.interaction, self.feedback,
                         self.level_number, LEVEL_COUNT, self.level.name)
         self.renderer.draw_hud(hud)
