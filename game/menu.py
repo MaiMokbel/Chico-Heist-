@@ -20,6 +20,7 @@ from game.levels import LEVEL_COUNT, get_level
 
 ITEM_START = "start"
 ITEM_LEVELS = "levels"
+ITEM_GENERATED = "generated"         # a level designed by Gemini
 ITEM_SETTINGS = "settings"
 ITEM_QUIT = "quit"
 ITEM_DIFFICULTY = "difficulty"
@@ -27,14 +28,14 @@ ITEM_VOICE = "voice"
 ITEM_SOUND = "sound"                 # Phase 13
 ITEM_BACK = "back"
 
-MAIN_ITEMS = (ITEM_START, ITEM_LEVELS, ITEM_SETTINGS, ITEM_QUIT)
+MAIN_ITEMS = (ITEM_START, ITEM_LEVELS, ITEM_GENERATED, ITEM_SETTINGS, ITEM_QUIT)
 SETTINGS_ITEMS = (ITEM_DIFFICULTY, ITEM_VOICE, ITEM_SOUND, ITEM_BACK)
 LEVEL_PREFIX = "level_"
 LEVEL_ITEMS = tuple(f"{LEVEL_PREFIX}{n}" for n in range(1, LEVEL_COUNT + 1)) + (ITEM_BACK,)
 
 BUTTON_WIDTH = 380
-BUTTON_HEIGHT = 56
-BUTTON_GAP = 18
+BUTTON_HEIGHT = 52
+BUTTON_GAP = 12                      # 5 buttons end at y 608, above the hint at WINDOW_HEIGHT - 70
 BUTTONS_TOP = 300                    # screen y of the first button
 
 
@@ -95,6 +96,8 @@ def label(item, options):
         return f"Level {number}: {get_level(number).name}"
     if item == ITEM_LEVELS:
         return "Select Level"
+    if item == ITEM_GENERATED:
+        return "Generated Level"
     if item == ITEM_DIFFICULTY:
         return f"Difficulty: < {options.difficulty.capitalize()} >"
     if item == ITEM_VOICE:

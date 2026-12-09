@@ -182,6 +182,7 @@ CHICO_LOG_SIZE = 40           # chat messages kept in memory
 LEVEL_GEN_TIMEOUT = 45.0      # seconds per Gemini request (a whole level is a long answer)
 LEVEL_GEN_ATTEMPTS = 3        # tries in total: the first design plus up to 2 fixes
 LEVEL_GEN_TEMPERATURE = 1.0   # more variety than Chico's 0.7
+MENU_MESSAGE_TIME = 6.0       # seconds a "Couldn't generate a level ..." note stays on the main menu
 
 CHAT_PANEL_WIDTH = 470        # px, the chat panel in the bottom-right corner
 CHAT_VISIBLE_LINES = 9        # wrapped text lines shown at once

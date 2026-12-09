@@ -277,9 +277,21 @@ class HudState:
     level_name: str = ""
 
     @property
+    def generated(self):
+        """A level designed by Gemini: its number comes after the built-in levels."""
+        return self.level_number > self.level_count
+
+    @property
     def final_level(self):
-        """True on the last level: completing it wins the game."""
-        return self.level_number >= self.level_count
+        """True on the last built-in level: completing it wins the game."""
+        return self.level_number == self.level_count
+
+    @property
+    def level_label(self):
+        """'Level 2/3 - The Townhouse', or 'Generated: The Night Museum'."""
+        if self.generated:
+            return f"Generated: {self.level_name}"
+        return f"Level {self.level_number}/{self.level_count} - {self.level_name}"
 
 
 def build_hud(mission, player, guards, interaction, feedback, level_number=1, level_count=1,

@@ -28,6 +28,7 @@ from game.levels import (
 from game.menu import (
     ITEM_BACK,
     ITEM_DIFFICULTY,
+    ITEM_GENERATED,
     ITEM_LEVELS,
     ITEM_QUIT,
     ITEM_SETTINGS,
@@ -47,6 +48,8 @@ from game.player import Player
 from game.render.renderer import Renderer
 from game.sound import MENU_MOVE, MENU_SELECT, SoundPlayer, sound_events, take_snapshot
 from game.voice import ACTION_ADVICE, VoiceController
+from game.world.generated_level import GENERATED_LEVEL_NUMBER
+from game.world.level_designer import LevelGenerator
 
 
 # Phase 12: what the game is showing. Only STATE_PLAYING runs the world, Chico,
@@ -54,6 +57,7 @@ from game.voice import ACTION_ADVICE, VoiceController
 STATE_MENU = "menu"
 STATE_SETTINGS = "settings"
 STATE_LEVELS = "levels"
+STATE_GENERATING = "generating"      # waiting for Gemini to design a level
 STATE_PLAYING = "playing"
 
 
@@ -63,6 +67,10 @@ class Game:
     state = STATE_PLAYING            # Phase 12: __init__ starts on STATE_MENU
     options = None                   # Phase 12: Options (difficulty, voice); None = the defaults
     sounds = None                    # Phase 13: SoundPlayer; None = no sound at all
+    level_generator = None           # Generated Level: LevelGenerator (Gemini on its own thread)
+    generated_level = None           # the Level it made, played as level GENERATED_LEVEL_NUMBER
+    menu_message = None              # a note under the main menu's subtitle ...
+    menu_message_left = 0.0          # ... for this many more seconds
 
     def __init__(self):
         pygame.init()
@@ -92,6 +100,7 @@ class Game:
         # Chico (Phase 7). Gemini runs on Chico's own thread; only this thread changes the game.
         self.chat = ChatBox()
         self.chico = Chico.from_environment(self.chat.log)
+        self.level_generator = LevelGenerator.from_environment()   # nothing runs until start()
         self._chico_world = World(self.tilemap, self.player, self.guards,
                                   self.mission, self.autowalk)
         # Voice (Phase 8): listens on its own thread; models load there, never here.
@@ -115,6 +124,8 @@ class Game:
     @property
     def level(self):
         """The current Level (its data: map, guards, loot ...)."""
+        if self.level_number == GENERATED_LEVEL_NUMBER and self.generated_level is not None:
+            return self.generated_level
         return get_level(self.level_number)
 
     @property
@@ -139,6 +150,8 @@ class Game:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
+            elif self.state == STATE_GENERATING:
+                self._handle_generating_event(event)
             elif self.state != STATE_PLAYING:
                 self._handle_menu_event(event)                   # menu or settings screen
             elif event.type == pygame.KEYDOWN:
@@ -160,6 +173,9 @@ class Game:
                     self.chico.ask_advice(self._chico_world)
                 elif event.key == pygame.K_v and self.voice is not None:
                     self._show(self.voice.toggle_mute())         # mute / unmute the microphone
+                elif (event.key == pygame.K_g and self.mission.is_over
+                      and self.level_number == GENERATED_LEVEL_NUMBER):
+                    self._start_generating()                     # a new generated level
                 elif event.key == pygame.K_r and self.mission.is_over:
                     if self.mission.is_complete and self.level_number == LEVEL_COUNT:
                         self.start_level(1)                      # won the game: from level 1 again
@@ -232,6 +248,8 @@ class Game:
         if item == ITEM_START:
             self.start_level(1)
             self.state = STATE_PLAYING
+        elif item == ITEM_GENERATED:
+            self._start_generating()
         elif item == ITEM_LEVELS:
             self.level_menu.selected = 0
             self.state = STATE_LEVELS
@@ -247,6 +265,38 @@ class Game:
             self._change_setting(item, 1)
         elif item == ITEM_BACK:
             self.state = STATE_MENU
+
+    # --- Generated Level: a level designed by Gemini ----------------------------------
+
+    def _start_generating(self):
+        """Ask Gemini for a new level (menu or G). Never waits: a thread does the work."""
+        if self.level_generator is not None:
+            self.level_generator.start()         # already busy: keep the running generation
+        self.state = STATE_GENERATING
+
+    def _handle_generating_event(self, event):
+        """Only Esc does something while generating: cancel and go back to the main menu."""
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.level_generator is not None:
+                self.level_generator.cancel()    # a late answer is ignored
+            self.main_menu.selected = 0
+            self.state = STATE_MENU
+
+    def _poll_generator(self):
+        """Pick up a finished generation, if there is one. Never waits."""
+        result = self.level_generator.take_result() if self.level_generator is not None else None
+        if result is None:
+            return
+        level, message = result
+        if level is None:                        # nothing to play: say why on the main menu
+            self.main_menu.selected = 0
+            self.state = STATE_MENU
+            self.menu_message = message
+            self.menu_message_left = settings.MENU_MESSAGE_TIME
+            return
+        self.generated_level = level
+        self.start_level(GENERATED_LEVEL_NUMBER, message)
+        self.state = STATE_PLAYING
 
     def _change_setting(self, item, step):
         if change_option(item, self.options, step) and item == ITEM_VOICE and self.voice is not None:
@@ -290,13 +340,14 @@ class Game:
         """
         self._start_play("New attempt! Good luck.")
 
-    def start_level(self, number):
+    def start_level(self, number, message=None):
         """Load level `number` and start it fresh (Phase 11): a new map, then the same
-        clean start as restart_level (new thief, guards, loot, walker and Chico World)."""
+        clean start as restart_level (new thief, guards, loot, walker and Chico World).
+        GENERATED_LEVEL_NUMBER plays self.generated_level, with its own message."""
         self.level_number = number
         self.tilemap = self.level.build_tilemap()
         self.renderer.load_map(self.tilemap, self.level.floor_colors)
-        self._start_play(f"Level {number}/{LEVEL_COUNT}: {self.level.name}. Good luck!")
+        self._start_play(message or f"Level {number}/{LEVEL_COUNT}: {self.level.name}. Good luck!")
 
     def _start_play(self, message):
         """Build everything for one play-through of the current level on self.tilemap."""
@@ -351,7 +402,12 @@ class Game:
                            source="voice")
 
     def update(self, delta_time):
+        if self.state == STATE_GENERATING:
+            self._poll_generator()               # may switch to playing (or back to the menu)
         if self.state != STATE_PLAYING:
+            self.menu_message_left = max(0.0, self.menu_message_left - delta_time)
+            if self.menu_message_left == 0.0:
+                self.menu_message = None
             self._drop_voice_commands()          # on the menu: no world, no Chico, no voice commands
             return
         self._handle_voice()
@@ -391,6 +447,9 @@ class Game:
             pygame.display.set_caption(f"{settings.WINDOW_TITLE} - {fps:.0f} FPS")
 
     def draw(self):
+        if self.state == STATE_GENERATING:
+            self._draw_generating()
+            return
         if self.state != STATE_PLAYING:
             self._draw_menu()
             return
@@ -427,7 +486,22 @@ class Game:
             subtitle = "Sneak in, grab the loot, get out - with Chico's help"
             hint = "Up/Down or W/S and Enter, or use the mouse. Esc quits."
         self.renderer.draw_menu(menu, [label(item, self.options) for item in menu.items],
-                                "SNEAKY HEIST", subtitle, hint)
+                                "SNEAKY HEIST", subtitle, hint,
+                                message=self.menu_message if self.state == STATE_MENU else None)
+        pygame.display.flip()
+
+    def _draw_generating(self):
+        """The dimmed map with "Generating level..." while Gemini designs one."""
+        self.renderer.begin_frame()
+        self.renderer.draw_ground()
+        self.renderer.draw_foreground()
+        generator = self.level_generator
+        attempt = max(1, generator.attempt) if generator is not None else 1
+        attempts = generator.attempts if generator is not None else 1
+        self.renderer.draw_status_screen(
+            "Generating level...",
+            [f"Asking Gemini - attempt {attempt}/{attempts}{self.renderer.thinking_dots()}"],
+            "Esc cancels")
         pygame.display.flip()
 
     def shutdown(self):
@@ -438,5 +512,7 @@ class Game:
         if self.voice is not None:
             self.voice.shutdown()                # release the microphone first
         self.chico.shutdown()
+        if self.level_generator is not None:
+            self.level_generator.cancel()        # a daemon thread: closing never waits on it
         self.renderer.shutdown()
         pygame.quit()

@@ -26,6 +26,8 @@ from game.chat_ui import SPEAKER_CHICO, SPEAKER_PLAYER, SPEAKER_SYSTEM
 from game.render import route_drawing
 from game.world.tilemap import TILE_DOOR, TILE_FLOOR, TILE_WALL
 
+GENERATED_END_HINT = "R replays this level, G new level, ESC menu"
+
 # Sizes of drawing details, in pixels.
 WALL_EDGE_THICKNESS = 4      # light rim along the floor side of a wall
 FLOOR_SHADOW_THICKNESS = 6   # soft shadow on floors next to a wall
@@ -923,9 +925,9 @@ class Renderer:
               settings.COLOR_HUD_GOOD if hud.requirement_met else settings.COLOR_HUD_GOLD)
 
         if hud.level_count > 1:                   # Phase 11: "Level 2/3 - The Townhouse"
-            self._draw_hud_panel(margin, margin + 98, 290, 32)
-            self._draw_text(f"Level {hud.level_number}/{hud.level_count} - {hud.level_name}",
-                            margin + 14, margin + 106, settings.COLOR_HUD_TEXT, 22)
+            label_width = pygame.font.Font(None, 22).size(hud.level_label)[0]
+            self._draw_hud_panel(margin, margin + 98, max(290, label_width + 28), 32)
+            self._draw_text(hud.level_label, margin + 14, margin + 106, settings.COLOR_HUD_TEXT, 22)
 
         if hud.hidden:
             status = "HIDING - STILL VISIBLE!" if hud.hidden_seen else "HIDING - press E to leave"
@@ -974,13 +976,20 @@ class Renderer:
             self._draw_text("CAUGHT!", x + 150, y + 38, settings.COLOR_HUD_BAD, 44)
             self._draw_text(f"A guard grabbed you with ${hud.loot_value:,}.", x + 70, y + 100,
                             settings.COLOR_HUD_TEXT, 26)
-            again = ("Press R to retry this level or ESC for menu" if hud.level_count > 1
-                     else "Press R to play again or ESC for menu")
+            if hud.generated:
+                again = GENERATED_END_HINT
+            elif hud.level_count > 1:
+                again = "Press R to retry this level or ESC for menu"
+            else:
+                again = "Press R to play again or ESC for menu"
             self._draw_centered_text(again, y + 145, settings.COLOR_HUD_TEXT, 20)
 
     @staticmethod
     def _level_end_lines(hud):
         """Title, colour and lines for the end of a level (Phase 11)."""
+        if hud.generated:                         # a level designed by Gemini: no next level
+            return ("LEVEL COMPLETE!", settings.COLOR_HUD_GOOD,
+                    [f"You escaped {hud.level_name} with ${hud.loot_value:,}.", GENERATED_END_HINT])
         if hud.final_level:
             return ("YOU WIN!", settings.COLOR_HUD_GOOD,
                     [f"All {hud.level_count} levels done - last haul ${hud.loot_value:,}.",
@@ -1006,7 +1015,7 @@ class Renderer:
 
     # --- Phase 12: the start menu and settings screen -------------------------
 
-    def draw_menu(self, menu, labels, title, subtitle, hint):
+    def draw_menu(self, menu, labels, title, subtitle, hint, message=None):
         """Dim the map, then draw a title and one button per menu item.
 
         The buttons sit at exactly menu.button_rects(), the same rectangles the
@@ -1025,7 +1034,23 @@ class Renderer:
             color = settings.COLOR_MENU_SELECTED_TEXT if selected else settings.COLOR_HUD_TEXT
             text_height = pygame.font.Font(None, 34).size(str(text))[1]
             self._draw_centered_text(text, y + (height - text_height) / 2, color, 34)
+        if message:                               # e.g. "Couldn't generate a level: no API key"
+            self._draw_centered_text(message, 262, settings.COLOR_HUD_GOLD, 24)
         self._draw_centered_text(hint, self.height - 70, settings.COLOR_HUD_TEXT, 22)
+
+    def draw_status_screen(self, title, lines, hint):
+        """The dimmed map with a title, a few centred lines and a hint at the bottom
+        (the "Generating level..." screen). Same look as the menu, without buttons."""
+        _rect(0, 0, self.width, self.height, settings.COLOR_OVERLAY_DIM)
+        self._draw_centered_text(title, 200, settings.COLOR_HUD_GOLD, 72)
+        for index, line in enumerate(lines):
+            self._draw_centered_text(line, 300 + 40 * index, settings.COLOR_HUD_TEXT, 30)
+        self._draw_centered_text(hint, self.height - 70, settings.COLOR_HUD_TEXT, 22)
+
+    @staticmethod
+    def thinking_dots():
+        """'.', '..' or '...', changing every 0.4 s (like Chico's "thinking" dots)."""
+        return "." * (1 + (pygame.time.get_ticks() // 400) % 3)
 
     # --- Phase 7: Chico's chat panel ------------------------------------------
 
@@ -1066,8 +1091,7 @@ class Renderer:
         title = "CHICO" if online else "CHICO (offline)"
         self._draw_text(title, x + 14, y + 10, settings.COLOR_CHICO, 26)
         if thinking:
-            dots = "." * (1 + (pygame.time.get_ticks() // 400) % 3)
-            self._draw_text("thinking" + dots, x + 150, y + 14, settings.COLOR_CHAT_SYSTEM, 20)
+            self._draw_text("thinking" + self.thinking_dots(), x + 150, y + 14, settings.COLOR_CHAT_SYSTEM, 20)
         else:
             self._draw_text("Enter: send   Esc: close", x + width - 190, y + 14,
                             settings.COLOR_CHAT_SYSTEM, 18)
