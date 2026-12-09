@@ -15,6 +15,7 @@ Renderer must be created AFTER that window exists.
 that OpenGL can draw as a texture.)
 """
 
+import logging
 import math
 from contextlib import contextmanager
 
@@ -24,9 +25,13 @@ import pygame
 from game import settings
 from game.chat_ui import SPEAKER_CHICO, SPEAKER_PLAYER, SPEAKER_SYSTEM
 from game.render import route_drawing
+from game.render.lighting import glow_polygon, lamp_furniture, lamp_polygon, light_fan
+from game.render.minimap import minimap_rect, viewport_y
 from game.world.tilemap import TILE_DOOR, TILE_FLOOR, TILE_WALL
 
 GENERATED_END_HINT = "R replays this level, G new level, ESC menu"
+
+logger = logging.getLogger(__name__)
 
 # Sizes of drawing details, in pixels.
 WALL_EDGE_THICKNESS = 4      # light rim along the floor side of a wall
@@ -425,13 +430,20 @@ class Renderer:
         self._tilemap = None
         self._map_list = None       # OpenGL display list: floors, doors, rugs (the ground)
         self._foreground_list = None  # display list: walls and solid furniture, drawn after the beams
+        self._minimap_list = None   # display list: the minimap's floors, walls, furniture, exit
         self._map_offset = (0, 0)   # where the map's top-left corner sits on screen
         self._font = pygame.font.Font(None, settings.LABEL_FONT_SIZE)
         self._textures = {}         # label text -> (texture id, width, height)
         self._dynamic_textures = {} # (text, color, size) -> (texture id, width, height)
         self._labels = []           # (text, center_x, center_y) in map pixels
+        self.camera = None          # Follow mode: a game.camera.Camera; None = the whole map
+        # Darkness mode (optional, visual only).
+        self.darkness_on = False
+        self._lamps = []            # lamp light polygons of this map, made once in load_map
+        self._glow_cache = {}       # owner -> (position, polygon): glows are re-cast only on a move
 
         self._init_opengl()
+        self.darkness_supported = self._check_darkness_support()
 
     @property
     def map_offset(self):
@@ -480,11 +492,38 @@ class Renderer:
         at x*32, y*32, and the centering offset is applied automatically.
         """
         gl.glPushMatrix()
-        gl.glTranslatef(*self._map_offset, 0)
+        self._apply_map_transform()
         try:
             yield
         finally:
             gl.glPopMatrix()
+
+    def set_camera(self, camera):
+        """Follow mode: draw the map through this game.camera.Camera. None = Full map."""
+        self.camera = camera
+
+    def _apply_map_transform(self):
+        """Multiply the map transform onto the MODELVIEW matrix (call between
+        glPushMatrix and glPopMatrix, so it is undone afterwards).
+
+        Full map: one translation to where the map sits in the window (as always).
+        Follow: zoom in around the camera's point. OpenGL applies these calls to each
+        vertex in REVERSE order (the last call first), so read them bottom-up:
+          3. glTranslatef(screen centre + shake): put that point in the middle of the
+             window (plus this frame's shake, in screen pixels).
+          2. glScalef(zoom): make everything zoom times bigger around that point.
+          1. glTranslatef(-camera): move the map so the camera's point is at (0, 0).
+        Together: screen = centre + shake + (map point - camera) * zoom, the same as
+        Camera.map_to_screen (which leaves out the shake).
+        """
+        camera = self.camera
+        if camera is None:
+            gl.glTranslatef(*self._map_offset, 0)
+            return
+        shake_x, shake_y = camera.shake
+        gl.glTranslatef(self.width / 2 + shake_x, self.height / 2 + shake_y, 0)   # 3.
+        gl.glScalef(camera.zoom, camera.zoom, 1)                                  # 2.
+        gl.glTranslatef(-camera.x, -camera.y, 0)                                  # 1.
 
     def draw_map(self):
         """Draw the whole loaded map, centered in the window.
@@ -525,9 +564,9 @@ class Renderer:
         if self._tilemap is None:
             return
         gl.glPushMatrix()
-        # Same translation as draw_map, so the player's map-pixel position
+        # Same transform as draw_map, so the player's map-pixel position
         # lines up with the tiles underneath.
-        gl.glTranslatef(*self._map_offset, 0)
+        self._apply_map_transform()
 
         x, y = player.x, player.y
         face_x, face_y = player.facing  # which way the thief is looking
@@ -581,6 +620,246 @@ class Renderer:
                   (*settings.COLOR_ALERT, 150 + 90 * pulse))
             _draw_alert_bubble(player.x, player.y - radius - 18, scale=1.0 + 0.15 * pulse)
 
+    # --- Darkness mode: a light mask in the alpha channel -----------------------
+    #
+    # How it works (all legacy OpenGL, no shaders):
+    #   a) Write a "darkness amount" into the ALPHA channel of every pixel on screen.
+    #      The colours of the world already drawn are left alone.
+    #   b) Draw every light into that alpha channel too, as a fan: alpha 0 (= no
+    #      darkness) at its centre, growing to the darkness amount at its edge.
+    #   c) Draw one black quad over the screen whose strength at each pixel is read
+    #      FROM the alpha channel: dark where no light reached, clear where it did.
+    #   d) Put every OpenGL setting back exactly as _init_opengl left it.
+    # The HUD, chat and menus are drawn afterwards, so they are never dark.
+
+    def _check_darkness_support(self):
+        """Darkness needs alpha bits in the framebuffer (the mask is stored there) and
+        glBlendEquation (for GL_MIN). Checked once at startup; never raises."""
+        try:
+            bits = gl.glGetIntegerv(gl.GL_ALPHA_BITS)
+            bits = int(bits[0]) if hasattr(bits, "__len__") else int(bits)
+            has_blend_equation = bool(gl.glBlendEquation)
+        except Exception:
+            bits, has_blend_equation = 0, False
+        if bits <= 0 or not has_blend_equation:
+            logger.warning("Darkness mode is not supported here (alpha bits: %s, glBlendEquation: %s)",
+                           bits, has_blend_equation)
+            return False
+        return True
+
+    def set_darkness(self, on):
+        """Turn darkness mode on or off (Settings). Ignored if it is not supported."""
+        self.darkness_on = bool(on) and self.darkness_supported
+
+    def draw_darkness(self, guards, player, mission):
+        """Darken the world except where light falls. Call after the world and the
+        alerts, BEFORE the HUD and the chat. Does nothing when darkness is off."""
+        if not self.darkness_on or self._tilemap is None:
+            return
+        # Flashlights: the very polygons draw_vision_cones drew this frame (no new rays).
+        lights = [light_fan(guard.vision_polygon, guard.vision_range) for guard in guards]
+        for guard in guards:                    # a small glow, so a guard is always visible
+            polygon = self._glow(("guard", guard.id), guard.x, guard.y,
+                                 settings.GUARD_GLOW_RADIUS, settings.GUARD_GLOW_RAY_COUNT)
+            lights.append(light_fan(polygon, settings.GUARD_GLOW_RADIUS))
+        polygon = self._glow("thief", player.x, player.y,
+                             settings.THIEF_LIGHT_RADIUS, settings.LIGHT_RAY_COUNT)
+        lights.append(light_fan(polygon, settings.THIEF_LIGHT_RADIUS))
+        lights += [light_fan(polygon, settings.LAMP_LIGHT_RADIUS) for polygon in self._lamps]
+
+        try:
+            self._fill_darkness()                       # a) screen pixels
+            with self._map_space():                     # b) lights are in map pixels
+                self._draw_lights(lights)
+            self._apply_darkness()                      # c) screen pixels
+        finally:
+            self._restore_blending()                    # d) always, even after an error
+        with self._map_space():
+            self._draw_lamp_tints()
+            self._draw_dark_glints(mission)
+
+    def _glow(self, owner, x, y, radius, ray_count):
+        """A glow polygon, cast again only when its owner has moved (casting is the slow part)."""
+        position = (round(x, 1), round(y, 1))
+        cached = self._glow_cache.get(owner)
+        if cached is None or cached[0] != position:
+            cached = (position, glow_polygon(self._tilemap, x, y, radius, ray_count))
+            self._glow_cache[owner] = cached
+        return cached[1]
+
+    def _screen_quad(self, alpha):
+        """One quad over the whole window, black with the given alpha."""
+        gl.glColor4f(0.0, 0.0, 0.0, alpha)
+        gl.glBegin(gl.GL_QUADS)
+        _quad(0, 0, self.width, self.height)
+        gl.glEnd()
+
+    def _fill_darkness(self):
+        """a) Fill the alpha channel of every pixel with the darkness amount."""
+        # glColorMask(red, green, blue, alpha) chooses which channels may be written.
+        # Only alpha: the world's colours stay exactly as they were drawn.
+        gl.glColorMask(gl.GL_FALSE, gl.GL_FALSE, gl.GL_FALSE, gl.GL_TRUE)
+        # Blending off, so the fill REPLACES whatever alpha the world drawing left behind.
+        gl.glDisable(gl.GL_BLEND)
+        self._screen_quad(settings.DARKNESS_ALPHA)
+
+    def _draw_lights(self, lights):
+        """b) Cut every light out of the mask (still writing alpha only)."""
+        gl.glEnable(gl.GL_BLEND)
+        # GL_MIN keeps the SMALLER alpha of the light and what is already there, so the
+        # brightest light wins where two overlap: lights never darken each other, and a
+        # second light cannot "over-brighten" either. (With GL_MIN the blend factors
+        # from glBlendFunc are not used at all.)
+        gl.glBlendEquation(gl.GL_MIN)
+        for fan in lights:
+            gl.glBegin(gl.GL_TRIANGLE_FAN)               # centre first, then round the edge
+            for x, y, alpha in fan:
+                # A different alpha per vertex: OpenGL blends it smoothly across each
+                # triangle (smooth shading is the default), so the light fades out.
+                gl.glColor4f(0.0, 0.0, 0.0, alpha)
+                gl.glVertex2f(x, y)
+            gl.glEnd()
+        gl.glBlendEquation(gl.GL_FUNC_ADD)              # back to normal blending
+
+    def _apply_darkness(self):
+        """c) Darken the colours by the mask, then make alpha opaque again."""
+        gl.glColorMask(gl.GL_TRUE, gl.GL_TRUE, gl.GL_TRUE, gl.GL_TRUE)
+        # The factors read the alpha ALREADY IN THE FRAMEBUFFER (DST_ALPHA = the mask):
+        #   new colour = black * mask + old colour * (1 - mask)
+        # so a pixel with mask 0.88 keeps 12% of its colour and a lit pixel keeps it all.
+        gl.glBlendFunc(gl.GL_DST_ALPHA, gl.GL_ONE_MINUS_DST_ALPHA)
+        self._screen_quad(1.0)
+        # Leave alpha at 1 (opaque) again, as after a normal frame: write alpha only,
+        # with blending off so the value is simply replaced.
+        gl.glColorMask(gl.GL_FALSE, gl.GL_FALSE, gl.GL_FALSE, gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+        self._screen_quad(1.0)
+
+    def _restore_blending(self):
+        """d) The OpenGL state exactly as _init_opengl sets it, so nothing drawn
+        afterwards (HUD, chat, menus) is affected by the darkness pass."""
+        gl.glColorMask(gl.GL_TRUE, gl.GL_TRUE, gl.GL_TRUE, gl.GL_TRUE)
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendEquation(gl.GL_FUNC_ADD)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+
+    def _draw_lamp_tints(self):
+        """A faint warm colour on top of each lamp's (already lit) area."""
+        # ADDITIVE blending (GL_ONE as the destination factor) only adds light, so the
+        # tint warms the pixels without darkening anything.
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        red, green, blue = color_to_float(settings.COLOR_LAMP)
+        strength = settings.LAMP_TINT_ALPHA / 255.0
+        for polygon in self._lamps:
+            gl.glBegin(gl.GL_TRIANGLE_FAN)
+            for x, y, darkness in light_fan(polygon, settings.LAMP_LIGHT_RADIUS, 1.0):
+                gl.glColor4f(red, green, blue, strength * (1.0 - darkness))   # 0 at the edge
+                gl.glVertex2f(x, y)
+            gl.glEnd()
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)  # back to normal
+
+    def _draw_dark_glints(self, mission):
+        """Faint outlines on the exit and on loot left, so the level stays playable."""
+        tile = self._tilemap.tile_size
+        for marker in self._tilemap.markers:
+            if marker.type == "exit":
+                _outline(marker.x * tile, marker.y * tile, marker.width * tile,
+                         marker.height * tile, (*settings.COLOR_EXIT, settings.DARK_GLINT_ALPHA), 2)
+        for item in mission.remaining_loot:
+            _ring((item.x + 0.5) * tile, (item.y + 0.5) * tile, 9, 11,
+                  (*settings.COLOR_LOOT_GLOW, settings.DARK_GLINT_ALPHA))
+
+    # --- The minimap (Follow camera only) ------------------------------------------
+    #
+    # A second, tiny picture of the whole map in its own corner of the window.
+    # The trick: point OpenGL's drawing area (the viewport) at that corner and give
+    # it its own projection that fits the WHOLE map into it. Then we can draw in
+    # ordinary map pixels and OpenGL squeezes it all into the small box.
+
+    def _draw_minimap_static(self, tilemap):
+        """The parts that never move, as flat shapes in map pixels (recorded once)."""
+        tile = tilemap.tile_size
+        gl.glBegin(gl.GL_QUADS)
+        for tile_y in range(tilemap.height):
+            for tile_x in range(tilemap.width):
+                kind = tilemap.tile_at(tile_x, tile_y)
+                if kind == TILE_WALL:
+                    color = settings.COLOR_WALL
+                elif kind == TILE_DOOR:
+                    color = settings.COLOR_DOOR_FLOOR
+                else:
+                    color = self._floor_colors[tilemap.room_id_at(tile_x, tile_y)]
+                _set_color(color)
+                _quad(tile_x * tile, tile_y * tile, tile, tile)
+        for item in tilemap.furniture:
+            if item.solid:
+                _set_color(settings.FURNITURE_COLORS.get(item.type, settings.COLOR_WALL))
+                _quad(item.x * tile, item.y * tile, item.width * tile, item.height * tile)
+        for marker in tilemap.markers:
+            if marker.type == "exit":
+                _set_color(settings.COLOR_EXIT)
+                _quad(marker.x * tile, marker.y * tile, marker.width * tile, marker.height * tile)
+        gl.glEnd()
+
+    def draw_minimap(self, guards, player, mission, camera):
+        """Draw the minimap in the top-right corner. Screen space: never zoomed or shaken.
+        Call after the darkness pass, so it is never dark."""
+        if self._tilemap is None or self._minimap_list is None:
+            return
+        map_width, map_height = self._tilemap.pixel_width, self._tilemap.pixel_height
+        x, y, width, height = minimap_rect(self.width, self.height, map_width, map_height)
+        pad = settings.MINIMAP_PADDING
+        self._draw_hud_panel(x - pad, y - pad, width + 2 * pad, height + 2 * pad)   # frame
+
+        # 1) The viewport is the part of the window OpenGL draws into. Its y counts from
+        #    the BOTTOM of the window, so the top-down screen y is converted first.
+        bottom = viewport_y(y, height, self.height)
+        gl.glViewport(x, bottom, width, height)
+        # 2) The scissor test throws away every pixel outside the same box. The viewport
+        #    alone already maps the map into the box, but anything drawn past the map's
+        #    edge (a dot near a corner, a thick outline) could still leak out.
+        gl.glEnable(gl.GL_SCISSOR_TEST)
+        gl.glScissor(x, bottom, width, height)
+        # 3) A projection that shows the whole map: map pixel (0, 0) at the box's top-left,
+        #    (map_width, map_height) at its bottom-right (top=0, bottom=height: y downward,
+        #    as in _init_opengl). Push both matrices so the main view comes back untouched.
+        gl.glMatrixMode(gl.GL_PROJECTION)
+        gl.glPushMatrix()
+        gl.glLoadIdentity()
+        gl.glOrtho(0, map_width, map_height, 0, -1, 1)
+        gl.glMatrixMode(gl.GL_MODELVIEW)
+        gl.glPushMatrix()
+        gl.glLoadIdentity()                     # no camera, no shake: the minimap stays still
+        try:
+            gl.glCallList(self._minimap_list)   # floors, walls, furniture, exit
+            # Sizes below are given in screen pixels; one screen pixel of the minimap is
+            # `scale` map pixels.
+            scale = map_width / width
+            tile = self._tilemap.tile_size
+            for item in mission.remaining_loot:
+                _circle((item.x + 0.5) * tile, (item.y + 0.5) * tile,
+                        settings.MINIMAP_DOT_RADIUS * scale, settings.COLOR_LOOT_GLOW, 10)
+            for guard in guards:
+                spotting = guard.is_spotting
+                radius = settings.MINIMAP_ACTOR_RADIUS * scale * (1.4 if spotting else 1.0)
+                _circle(guard.x, guard.y, radius,
+                        settings.COLOR_ALERT if spotting else settings.COLOR_MINIMAP_GUARD, 12)
+            radius = settings.MINIMAP_ACTOR_RADIUS * scale
+            _circle(player.x, player.y, radius + 1.5 * scale, settings.COLOR_MINIMAP_OUTLINE, 14)
+            _circle(player.x, player.y, radius, settings.COLOR_MINIMAP_THIEF, 14)
+            view_x, view_y, view_width, view_height = camera.visible_rect()
+            _outline(view_x, view_y, view_width, view_height, settings.COLOR_MINIMAP_VIEW,
+                     1.5 * scale)               # what the main camera shows right now
+        finally:
+            # 4) Put everything back exactly as before: both matrices, no scissor, and the
+            #    viewport covering the whole window again (as _init_opengl set it).
+            gl.glMatrixMode(gl.GL_PROJECTION)
+            gl.glPopMatrix()
+            gl.glMatrixMode(gl.GL_MODELVIEW)
+            gl.glPopMatrix()
+            gl.glDisable(gl.GL_SCISSOR_TEST)
+            gl.glViewport(0, 0, self.width, self.height)
+
     # --- Loading a map ------------------------------------------------------
 
     def load_map(self, tilemap, floor_colors=None):
@@ -623,6 +902,18 @@ class Renderer:
 
         self._prepare_labels(tilemap)
 
+        # The minimap's still parts never change during a level either: record them once.
+        self._minimap_list = gl.glGenLists(1)
+        gl.glNewList(self._minimap_list, gl.GL_COMPILE)
+        self._draw_minimap_static(tilemap)
+        gl.glEndList()
+
+        # Darkness mode: lamps never move, so their light shapes are worked out once here.
+        self._glow_cache = {}
+        self._lamps = [lamp_polygon(tilemap, item, x, y, settings.LAMP_LIGHT_RADIUS,
+                                    settings.LIGHT_RAY_COUNT)
+                       for item, x, y in lamp_furniture(tilemap)]
+
     def _free_map(self):
         """Release the display list and label textures (if any)."""
         if self._map_list is not None:
@@ -631,6 +922,9 @@ class Renderer:
         if self._foreground_list is not None:
             gl.glDeleteLists(self._foreground_list, 1)
             self._foreground_list = None
+        if self._minimap_list is not None:
+            gl.glDeleteLists(self._minimap_list, 1)
+            self._minimap_list = None
         if self._textures:
             gl.glDeleteTextures([texture for texture, _, _ in self._textures.values()])
             self._textures = {}
@@ -860,7 +1154,14 @@ class Renderer:
 
     def draw_route(self, walker, player):
         """Draw the click-to-walk route, destination marker and the red X for a refused click.
-        route_drawing applies the map offset itself, so this is not inside _map_space()."""
+        route_drawing applies the map offset itself, so in Full map it is not inside
+        _map_space(). In Follow mode it runs inside the camera transform with no offset."""
+        if self.camera is not None:
+            with self._map_space():
+                route_drawing.draw_route_overlay((0, 0), walker.route_points(player),
+                                                 walker.destination, walker.invalid_click,
+                                                 walker.invalid_progress)
+            return
         route_drawing.draw_route_overlay(
             self._map_offset,
             walker.route_points(player),
